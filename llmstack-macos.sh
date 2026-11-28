@@ -630,7 +630,7 @@ _family_caps() {
 _tag_page_arch() {
   _fetch_page "${LIBRARY_BASE}/$1" | tr '\n' ' ' \
     | grep -oE '<span class="hidden sm:block">arch</span>[[:space:]]*<span[^>]*>[^<]+' \
-    | head -n 1 | sed -E 's#.*>##' || true
+    | head -n 1 | sed -E 's#.*>##; s/^[[:space:]]+//; s/[[:space:]]+$//' || true
 }
 
 # Vet a family's candidate tags (stdin, best first) and append a full row

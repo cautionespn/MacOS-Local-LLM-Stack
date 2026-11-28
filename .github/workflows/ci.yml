@@ -959,7 +959,7 @@ jobs:
           for x in 27b 35b-a3b 122b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$pages/qwen3.6.tags.html"
           printf '<span class="inline-flex bg-indigo-50 px-2">vision</span><span class="inline-flex bg-indigo-50 px-2">tools</span><span class="inline-flex bg-indigo-50 px-2">thinking</span>\n' > "$pages/qwen3.6.html"
           printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35</span>\n' > "$pages/qwen3.6:27b.html"
-          printf '<span class="hidden sm:block">arch</span><span class="text-neutral-400">qwen35moe</span>\n' > "$pages/qwen3.6:122b.html"
+          printf '<span class="hidden sm:block">arch</span>\n<span class="text-neutral-400">\n    qwen35moe\n  </span>\n' > "$pages/qwen3.6:122b.html"
           printf '<a href="/library/devstral-small-2:123b">\n' > "$pages/devstral-small-2.tags.html"
           printf '<span class="bg-indigo-50">vision</span>\n' > "$pages/devstral-small-2.html"
           printf '<span class="bg-indigo-50">embedding</span>\n' > "$pages/nomic-embed-text.html"
