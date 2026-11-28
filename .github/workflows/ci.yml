@@ -920,6 +920,32 @@ jobs:
           hasnt 'qwen3.6:125b-a6b-bf16'
           echo "ok   builds-only family yields q4_K_M, ARCH moe"
 
+      # Independent review, 2026-11-28: an alias of a PENDING suggestion was
+      # suggested again on the next refresh. A page listing only latest is
+      # not "unavailable".
+      - name: 'Refresh 3.8.0: later runs skip aliases of pending suggestions; a latest-only page has nothing new'
+        run: |
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '4|granite4.2:3b|2.2|dense|light|yes|light' '16|qwen3.6:9b|6|dense|daily|yes|x' > "$c"
+          pages="$(mktemp -d)"
+          for x in 35b 35b-a3b 26b-a4b-it-qat latest; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$pages/qwen3.6.tags.html"
+          printf '<a href="/library/granite4.2:latest">\n' > "$pages/granite4.2.tags.html"
+          export FAKE_PAGES="$pages" FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"
+          export FAKE_LIVE="llama3.3:70b granite4.2:3b granite4.2:8b qwen3.6:9b qwen3.6:35b qwen3.6:35b-a3b qwen3.6:26b-a4b-it-qat"
+          run() { HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh --refresh-catalog 2>&1; }
+          out="$(run)"; echo "$out"; p="$c.proposed"; cat -n "$p"
+          grep -qF '# REVIEW: REVIEW|qwen3.6:35b-a3b|1.1|moe|' "$p" || { echo "::error::[later runs] 35b-a3b not suggested as moe"; exit 1; }
+          grep -qF '# REVIEW: REVIEW|qwen3.6:26b-a4b-it-qat|1.1|moe|' "$p" || { echo "::error::[later runs] it-qat tag not kept"; exit 1; }
+          if grep -qF 'qwen3.6:35b|' "$p"; then echo "::error::[later runs] alias of a kept candidate suggested"; exit 1; fi
+          echo "$out" | grep -q 'granite4.2: 0 new candidate(s)' || { echo "::error::[later runs] latest-only page"; exit 1; }
+          if echo "$out" | grep -q 'Tags page unavailable for granite4.2'; then echo "::error::[later runs] latest-only page called unavailable"; exit 1; fi
+          if grep -qF 'granite4.2:8b' "$p"; then echo "::error::[later runs] fell back to size probes"; exit 1; fi
+          mv "$p" "$c"; out="$(run)"; echo "$out"
+          if grep -qF 'qwen3.6:35b|' "$c.proposed"; then echo "::error::[later runs] alias of a pending suggestion suggested"; exit 1; fi
+          [ "$(grep -c 'qwen3.6:35b-a3b|' "$c.proposed")" -eq 1 ] || { echo "::error::[later runs] pending suggestion duplicated"; exit 1; }
+          echo "$out" | grep -q 'qwen3.6: 0 new candidate(s)' || { echo "::error::[later runs] second run found something new"; exit 1; }
+          echo "ok   aliases of kept and pending suggestions skipped; latest-only page is not unavailable"
+
       - name: 'Refresh 3.8.0: --discover reads the newest families, needs no :latest, stops at 60'
         run: |
           h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
@@ -957,17 +983,18 @@ jobs:
           reject 'await review'
           printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
             '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
-            '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' >> "$cat"
+            '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' \
+            '# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x' >> "$cat"
           label="recommend pending"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
-          expect '^3 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
-          expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+          expect '^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+          expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
           expect 'delete the leading "# REVIEW: " in .*models\.catalog\.$'
           label="recommend small machine"; out="$(simulate 'Apple M1' 8 8 '' "$cat")"
-          expect '^3 suggested model'; reject 'Would fit this machine'
+          expect '^4 suggested model'; reject 'Would fit this machine'
           label="sync pending"; export FAKE_LIVE="llama3.3:70b"
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
-          expect '^3 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+          expect '^4 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
           label="sync nothing fits"
           printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|huge:400b|300|dense|daily|yes|x' \
             '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' > "$RUNNER_TEMP/nofit.catalog"

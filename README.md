@@ -120,7 +120,7 @@ Every mode is safe to re-run. The installer checks state before acting and never
 --no-drawthings        Skip Draw Things.
 --discover             With --refresh-catalog / --refresh-catalog-apply only:
                        also scan the 60 newest families in the Ollama library
-                       (about 1-2 minutes, progress shown). Fail-soft — a
+                       (can take a few minutes; progress shown). Fail-soft — a
                        failed scrape still yields a proposal.
 ```
 
@@ -830,7 +830,7 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ### v3.8.0
 
 - **Catalogue refresh finds the models that actually exist.** `--refresh-catalog` used to guess tags from a fixed list of sizes, so it never saw sizes like `35b` or `122b`, and `--discover` kept only families with a `:latest` tag, which hid families such as `qwen3.8-flash-next`. It now reads each family's tags page on ollama.com (the registry has no tag list) and keeps one tag per model, skipping builds and aliases. Suggestions come with SIZE, and ARCH for MoE tags, filled in from the registry, but stay commented out until you review them. A family whose page can't be read falls back to the old size probes.
-- **`--discover` works again and scans the 60 newest families.** On macOS the option never took effect: the mode passed `yes` and the refresh code checked for `discover`. It now reads `ollama.com/library?sort=newest`, with a progress line per family.
+- **`--discover` works and scans the 60 newest families.** On macOS the option never took effect before: the mode passed `yes` and the refresh code checked for `discover`. It now reads `ollama.com/library?sort=newest`, with a progress line per family.
 - **Suggestions are no longer silent.** `--recommend` and `--sync-models` say how many `# REVIEW:` suggestions are waiting and which would fit this machine. Previously a confirmed `--refresh-catalog-apply` added them and nothing ever mentioned them, which made it look as if the refresh had found nothing new.
 - **Verified:** stub-tested in CI against a stub registry and stub ollama.com pages: tags-page candidates, the build-tag filter, the builds-only fallback, aliases, SIZE rounding, ARCH, the size-probe fallback, `--discover` with no `:latest` and its 60-family limit, an unreachable index, and the report in both modes. Real pages and manifests were checked from a Mac on 2026-11-28: the registry's tag list returns 404, the tags pages list every tag, and manifest sizes match the website. **Not verified:** a full real refresh on a Mac with this version, and the new parsing under macOS's own `awk`; CI runs it with `mawk`.
 

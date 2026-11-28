@@ -541,7 +541,7 @@ _fetch_page() {
 _page_tags() {
   local fam="$1"
   _fetch_page "${LIBRARY_BASE}/${fam}/tags" \
-    | grep -oE "href=\"/library/${fam//./\\.}:[^\"]+\"" \
+    | grep -oE "href=\"/library/${fam//./[.]}:[^\"]+\"" \
     | sed -E 's#^href="/library/[^:]+:##; s#"$##' \
     | awk '!seen[$0]++' || true
 }
@@ -596,13 +596,17 @@ _tag_arch() {
 # to file $2 as "tag|size|arch". $1 is the family. Skips tags already in
 # the catalogue or already suggested, tags the registry doesn't serve, and
 # aliases: a manifest ID (as --sync-models computes it) equal to that of a
-# catalogue tag of this family or of a candidate already kept.
+# catalogue tag or pending suggestion of this family, or of a candidate
+# already kept. Pending suggestions seed the IDs too: otherwise, once
+# qwen3.6:35b-a3b waits as a suggestion, its alias qwen3.6:35b would be
+# suggested on the next refresh (independent review, 2026-11-28).
 # Echoes how many were kept.
 _vet_candidates() {
-  local fam="$1" out="$2" mf ids="" t code id size arch kept=0 cat_tags
+  local fam="$1" out="$2" mf ids="" t code id size arch kept=0 cat_tags rev_tags
   mf="$(mktemp)"
-  cat_tags="$(catalog_tags | grep -E "^${fam//./\\.}:" || true)"
-  for t in $cat_tags; do
+  cat_tags="$(catalog_tags | grep -E "^${fam//./[.]}:" || true)"
+  rev_tags="$(sed -n 's/^# REVIEW: REVIEW|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
+  for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
   while IFS= read -r t; do
@@ -648,21 +652,23 @@ _newest_families() {
 # Collect candidates into file $1: every catalogue family, and with $2 =
 # "yes" the newest library families. One progress line per family.
 collect_candidates() {
-  local out="$1" discover="$2" fams fam n i=0 tags k
+  local out="$1" discover="$2" fams fam n i=0 tags raw k
   fams="$(catalog_families)"
   n="$(printf '%s\n' "$fams" | grep -c . || true)"
   log "Looking for new tags in the $n families already in your catalogue"
   for fam in $fams; do
     i=$((i+1))
-    tags="$(_page_tags "$fam" | _filter_tags)"
-    if [ -n "$tags" ]; then
-      k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
-      printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
-    else
-      printf '  [%d/%d] %s: Tags page unavailable for %s; probed common sizes instead.\n' "$i" "$n" "$fam" "$fam"
+    raw="$(_page_tags "$fam")"
+    if [ -z "$raw" ]; then
       k="$(_probe_size_tags | _vet_candidates "$fam" "$out")"
-      printf '         %s new candidate(s) from the size probes\n' "$k"
+      printf '  [%d/%d] %s: %s new candidate(s). Tags page unavailable for %s; probed common sizes instead.\n' "$i" "$n" "$fam" "$k" "$fam"
+      continue
     fi
+    # A page that loads but lists only latest or builds simply has nothing new.
+    tags="$(printf '%s\n' "$raw" | _filter_tags)"
+    k=0
+    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+    printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
   done
   [ "$discover" = "yes" ] || return 0
   fams="$(_newest_families)"
@@ -675,12 +681,14 @@ collect_candidates() {
   i=0
   for fam in $fams; do
     i=$((i+1))
-    tags="$(_page_tags "$fam" | _filter_tags)"
-    if [ -z "$tags" ]; then
+    raw="$(_page_tags "$fam")"
+    if [ -z "$raw" ]; then
       printf '  [%d/%d] %s: tags page unavailable\n' "$i" "$n" "$fam"
       continue
     fi
-    k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+    tags="$(printf '%s\n' "$raw" | _filter_tags)"
+    k=0
+    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
     printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
   done
 }
@@ -1198,7 +1206,7 @@ OPTIONS
     --no-drawthings Skip the Draw Things installation.
     --discover      Only with --refresh-catalog / --refresh-catalog-apply.
                     Also scan the ${DISCOVER_NEWEST} newest families in the Ollama
-                    library (about 1-2 minutes, progress shown). Fail-soft:
+                    library (can take a few minutes; progress shown). Fail-soft:
                     if the scrape fails, the proposal still includes
                     validated tags and your families' other models.
 COMPONENTS
