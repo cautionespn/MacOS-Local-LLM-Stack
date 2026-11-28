@@ -968,6 +968,12 @@ jobs:
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
           expect '^3 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+          label="sync nothing fits"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|huge:400b|300|dense|daily|yes|x' \
+            '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' > "$RUNNER_TEMP/nofit.catalog"
+          sync 'Apple M4 Pro' 12 64 'n' "$RUNNER_TEMP/nofit.catalog"
+          [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync nothing fits] exit $SYNC_RC"; exit 1; }
+          expect 'Nothing in the catalogue fits this machine'; expect '^1 suggested model'
 
       # ---------------------------------------------------------------------
       # Live tag guard (replaces the old static "fictional tag" blocklist,
