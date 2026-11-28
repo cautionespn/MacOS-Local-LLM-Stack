@@ -342,8 +342,12 @@ which of them would fit this machine:
 
 **Accepting new models in one step.** `--refresh-catalog-apply --accept-new`
 adds the new models of the families already in your catalogue as live
-rows, under a dated `# --- Added by --accept-new ---` heading, and turns
-any waiting suggestions for those families into live rows too. You still
+rows, under a dated `# --- Added by --accept-new ---` heading. Waiting
+suggestions for those families become live rows too, when they are still
+published, can be sized and aren't an alias of a model you have; any it
+can't accept keep their one comment. If a family's ollama.com page can't
+be read, nothing from that family is accepted that run (its roles might be
+incomplete). You still
 see the diff and confirm once. Because each role picks the largest model
 that fits, an accepted model can become your pick, which is the point.
 Models from families found by `--discover` are never accepted this way:
@@ -855,7 +859,7 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 
 - **Suggestions arrive complete.** `--refresh-catalog` now fills in MIN_RAM (from the size, by a rule that reproduces every built-in row), ARCH (from the tag or the model's ollama.com page), ROLE (from the family's capabilities: daily, plus vision and reasoning; coding for coder models; embedding models skipped) and NOTES. Nothing needs hand-editing.
 - **`--accept-new`** adds the new models of the families already in your catalogue as live rows in one confirmed `--refresh-catalog-apply`, including suggestions that were waiting. Models found by `--discover` stay suggestions.
-- **Verified:** stub-tested in CI against stub ollama.com family, tag and tags pages: every field, the coder and embedding rules, the MIN_RAM rule against every built-in row, `--accept-new` (own families live, waiting suggestions re-vetted and replaced, discover finds and unsized rows kept as comments, an accepted model then picked), and the flag refused outside a refresh. Page formats were checked in Chrome on 2026-11-28. Each new check was mutation-tested. **Not verified:** a real refresh on a Mac with this version, and the new parsing under macOS's own `awk`; CI runs it with `mawk`.
+- **Verified:** stub-tested in CI against stub ollama.com family, tag and tags pages: every field, the coder and embedding rules, the MIN_RAM rule against every built-in row, `--accept-new` (own families live; waiting suggestions re-vetted, the accepted ones replaced and the rest kept once; the alias of a waiting suggestion not accepted; discover finds, unsized rows and families with an unreadable page kept as comments; an accepted model then picked), and the flag refused outside a refresh. Page formats were checked in Chrome on 2026-11-28. Each new check was mutation-tested. **Not verified:** a real refresh on a Mac with this version, and the new parsing under macOS's own `awk`; CI runs it with `mawk`.
 
 ### v3.8.0
 

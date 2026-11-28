@@ -903,7 +903,7 @@ jobs:
           p="$c.proposed"; cat -n "$p"
           has()  { grep -qF -- "$1" "$p" || { echo "::error::[refresh 3.8.0] missing: $1"; exit 1; }; echo "ok   has: $1"; }
           hasnt() { if grep -qF -- "$1" "$p"; then echo "::error::[refresh 3.8.0] unexpected: $1"; exit 1; fi; echo "ok   hasn't: $1"; }
-          has "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $(date +%Y-%m-%d) by --refresh-catalog (arch unknown; no capabilities listed). Edit freely."
+          has "# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added $(date +%Y-%m-%d) by --refresh-catalog (arch unknown; capabilities unknown). Edit freely."
           has '# REVIEW: 128|qwen3.6:122b|81.0|dense|daily|'
           has '# REVIEW: 4|granite4.2:30b|1.1|dense|daily|'
           hasnt 'qwen3.6:35b|'; hasnt 'qwen3.6:latest'; hasnt 'qwen3.6:27b-q4_K_M'; hasnt 'qwen3.6:35b-a3b-bf16'; hasnt 'mtp'; hasnt 'mlx'
@@ -989,16 +989,18 @@ jobs:
           h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
           printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '16|qwen3.6:9b|6.6|dense|daily|yes|x' \
             '# REVIEW: REVIEW|qwen3.6:27b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form' \
-            '# REVIEW: REVIEW|qwen3.6:gone|REVIEW|REVIEW|REVIEW|yes|no longer published' > "$c"
+            '# REVIEW: REVIEW|qwen3.6:gone|REVIEW|REVIEW|REVIEW|yes|no longer published' \
+            '# REVIEW: REVIEW|qwen3.6:70b|REVIEW|REVIEW|REVIEW|yes|pending, unsized' \
+            '# REVIEW: REVIEW|qwen3.6:35b-a3b|REVIEW|REVIEW|REVIEW|yes|pending, dropped off the page' > "$c"
           pages="$(mktemp -d)"
-          for x in 27b 70b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$pages/qwen3.6.tags.html"
+          for x in 27b 70b 35b; do printf '<a href="/library/qwen3.6:%s">\n' "$x"; done > "$pages/qwen3.6.tags.html"
           printf '<span class="bg-indigo-50">thinking</span>\n' > "$pages/qwen3.6.html"
           printf '<a href="/library/flashy-next">\n<a href="/library/embedfam">\n' > "$pages/newest.html"
           printf '<a href="/library/flashy-next:125b-a6b-q4_K_M">\n' > "$pages/flashy-next.tags.html"
           printf '<a href="/library/embedfam:1b">\n' > "$pages/embedfam.tags.html"
           printf '<span class="bg-indigo-50">embedding</span>\n' > "$pages/embedfam.html"
-          export FAKE_PAGES="$pages" FAKE_NOSIZE="qwen3.6:70b"
-          export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:70b flashy-next:125b-a6b-q4_K_M embedfam:1b"
+          export FAKE_PAGES="$pages" FAKE_NOSIZE="qwen3.6:70b" FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:70b qwen3.6:35b qwen3.6:35b-a3b flashy-next:125b-a6b-q4_K_M embedfam:1b"
           export FAKE_SIZES="qwen3.6:27b=17769076433 flashy-next:125b-a6b-q4_K_M=120058267927"
           run() { HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh "$@" 2>&1; }
           out="$(run --refresh-catalog --discover --accept-new)"; echo "$out"; p="$c.proposed"; cat -n "$p"
@@ -1008,7 +1010,10 @@ jobs:
           grep -qxF "32|qwen3.6:27b|17.8|dense|reasoning|yes|Auto-added $d by --refresh-catalog (arch unknown; thinking). Edit freely." "$p" || { echo "::error::[accept] reasoning row not live"; exit 1; }
           if grep -q '^# REVIEW: [^|]*|qwen3\.6:27b|' "$p"; then echo "::error::[accept] pending line for an accepted tag kept"; exit 1; fi
           grep -q '^# REVIEW: REVIEW|qwen3\.6:gone|' "$p" || { echo "::error::[accept] a pending tag that failed vetting lost its comment"; exit 1; }
-          grep -q '^# REVIEW: REVIEW|qwen3\.6:70b|REVIEW|' "$p" || { echo "::error::[accept] a row with unknown SIZE went live or vanished"; exit 1; }
+          grep -qxF '# REVIEW: REVIEW|qwen3.6:70b|REVIEW|REVIEW|REVIEW|yes|pending, unsized' "$p" || { echo "::error::[accept] a pending unsized tag lost its comment"; exit 1; }
+          [ "$(grep -c 'qwen3\.6:70b|' "$p")" -eq 1 ] || { echo "::error::[accept] comments piled up for a pending tag that can't be accepted"; exit 1; }
+          if grep -q 'qwen3\.6:35b|' "$p"; then echo "::error::[accept] the alias of a pending tag was accepted or suggested"; exit 1; fi
+          grep -q '^# REVIEW: REVIEW|qwen3\.6:35b-a3b|' "$p" || { echo "::error::[accept] pending tag off the page lost its comment"; exit 1; }
           if grep -q '^[0-9]*|qwen3\.6:70b|' "$p"; then echo "::error::[accept] unknown-size row is live"; exit 1; fi
           grep -q '^# REVIEW: 192|flashy-next:125b-a6b-q4_K_M|' "$p" || { echo "::error::[accept] discover find not a comment"; exit 1; }
           if grep -q '^[0-9]*|flashy-next' "$p"; then echo "::error::[accept] discover find went live"; exit 1; fi
@@ -1020,6 +1025,14 @@ jobs:
           label="accepted model is picked"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$c")"
           expect 'daily: +qwen3\.6:27b'; expect 'reasoning: +qwen3\.6:27b'
           echo "ok   an accepted model becomes the pick"
+          # A family page that can't be read: daily only, "capabilities unknown", nothing live.
+          h2="$(mktemp -d)"; mkdir -p "$h2/.config/llmstack"; c2="$h2/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' > "$c2"
+          rm -f "$pages/qwen3.6.html"
+          HOME="$h2" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh --refresh-catalog --accept-new >/dev/null 2>&1
+          grep -q '^# REVIEW: 32|qwen3\.6:27b|17\.8|dense|daily|yes|.*capabilities unknown' "$c2.proposed" || { echo "::error::[accept] unknown capabilities not noted"; cat "$c2.proposed"; exit 1; }
+          if grep -q '^[0-9]*|qwen3\.6:27b|' "$c2.proposed"; then echo "::error::[accept] a family with unknown capabilities went live"; exit 1; fi
+          echo "ok   unreadable family page: comments only"
 
       - name: 'Refresh 3.9.0: the MIN_RAM rule reproduces every built-in row; --accept-new needs a refresh mode'
         run: |
@@ -1077,17 +1090,19 @@ jobs:
           printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
             '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
             '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' \
-            '# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x' >> "$cat"
+            '# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x' \
+            '# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|x' \
+            '# REVIEW: 128|bigram:1b|1.1|dense|daily|yes|x' >> "$cat"
           label="recommend pending"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
-          expect '^4 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+          expect '^5 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
           expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
           expect 'To adopt them: run llmstack-macos\.sh --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in .*models\.catalog\.$'
           label="recommend small machine"; out="$(simulate 'Apple M1' 8 8 '' "$cat")"
-          expect '^4 suggested model'; reject 'Would fit this machine'
+          expect '^5 suggested model'; reject 'Would fit this machine'
           label="sync pending"; export FAKE_LIVE="llama3.3:70b"
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
-          expect '^4 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
+          expect '^5 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
           label="sync nothing fits"
           printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '256|huge:400b|300|dense|daily|yes|x' \
             '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' > "$RUNNER_TEMP/nofit.catalog"
@@ -1312,6 +1327,43 @@ jobs:
             || { echo "FAIL: no Open WebUI line"; exit 1; }
           echo "$output" | grep -q "SearXNG" \
             || { echo "FAIL: no SearXNG line"; exit 1; }
+
+      # macOS's own awk (BWK) rejects a newline inside a -v value, which
+      # mawk on the Ubuntu jobs accepts (independent review, 2026-11-28).
+      - name: 'Refresh with --accept-new under macOS awk, sed and sort (stub network)'
+        run: |
+          set -e
+          fake="$(mktemp -d)"; pages="$(mktemp -d)"
+          cat > "$fake/curl" <<'EOF'
+          #!/bin/bash
+          url=""; out=""; prev=""; wfmt=""
+          for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-w" ] && wfmt="$a"; prev="$a"; done
+          case "$url" in
+            https://ollama.com/library*)
+              n="${url#*/library/}"
+              case "$n" in */tags) f="$PAGES/${n%/tags}.tags.html" ;; *) f="$PAGES/$n.html" ;; esac
+              [ -f "$f" ] || exit 22; cat "$f"; exit 0 ;;
+          esac
+          t="${url#*/v2/library/}"; tag="${t%%/manifests/*}:${t##*/manifests/}"
+          case " $LIVE " in *" $tag "*) ;; *) [ -n "$out" ] && [ "$out" != /dev/null ] && printf 'x' > "$out"; printf '404'; exit 0 ;; esac
+          if [ -n "$out" ] && [ "$out" != /dev/null ]; then printf '{"m":"%s","config":{"size":500},"layers":[{"size":17769076433}]}' "$tag" > "$out"; fi
+          printf '200'
+          EOF
+          chmod +x "$fake/curl"
+          printf '<a href="/library/qwen3.6:27b">\n<a href="/library/qwen3.6:35b-a3b">\n' > "$pages/qwen3.6.tags.html"
+          printf '<span class="bg-indigo-50">vision</span>\n<span class="bg-indigo-50">thinking</span>\n' > "$pages/qwen3.6.html"
+          printf '<span class="hidden sm:block">arch</span>\n  <span class="x">qwen35</span>\n' > "$pages/qwen3.6:27b.html"
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: REVIEW|qwen3.6:35b-a3b|REVIEW|REVIEW|REVIEW|yes|old' > "$c"
+          export PAGES="$pages" LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:35b-a3b"
+          rc=0; out="$(printf 'y\n' | HOME="$h" PATH="$fake:$PATH" ./llmstack-macos.sh --refresh-catalog-apply --accept-new 2>&1)" || rc=$?
+          echo "$out"; cat -n "$c"
+          [ "$rc" -eq 0 ] || { echo "::error::--accept-new refresh exited $rc under macOS tools"; exit 1; }
+          grep -q '^32|qwen3\.6:27b|17\.8|dense|daily|yes|' "$c" || { echo "::error::27b daily not live"; exit 1; }
+          grep -q '^32|qwen3\.6:27b|17\.8|dense|reasoning|yes|.*arch qwen35;' "$c" || { echo "::error::27b reasoning or page arch missing"; exit 1; }
+          grep -q '^32|qwen3\.6:35b-a3b|17\.8|moe|vision|yes|' "$c" || { echo "::error::pending 35b-a3b not accepted"; exit 1; }
+          if grep -q '^# REVIEW: .*qwen3\.6:35b-a3b' "$c"; then echo "::error::accepted pending line kept"; exit 1; fi
+          echo "ok   --accept-new works under macOS awk, sed and sort"
 
       - name: 'Catalogue written and valid on macOS'
         run: |

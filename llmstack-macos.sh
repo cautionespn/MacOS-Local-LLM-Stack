@@ -614,9 +614,13 @@ _min_ram_for() {
 }
 
 # Capability badges on a family's page (vision tools thinking audio
-# embedding), space-separated; empty when the page can't be read.
+# embedding), space-separated; empty when the page lists none, and "?"
+# when the page can't be read.
 _family_caps() {
-  _fetch_page "${LIBRARY_BASE}/$1" \
+  local html
+  html="$(_fetch_page "${LIBRARY_BASE}/$1")"
+  if [ -z "$html" ]; then printf '?'; return 0; fi
+  printf '%s\n' "$html" \
     | grep -oE 'bg-indigo-50[^"]*">[a-z]+</span>' \
     | sed -E 's#.*">([a-z]+)</span>#\1#' \
     | awk '!seen[$0]++' | tr '\n' ' ' | sed 's/ $//' || true
@@ -624,8 +628,8 @@ _family_caps() {
 
 # The "arch" a tag's page shows (qwen35moe, gemma4...), or empty.
 _tag_page_arch() {
-  _fetch_page "${LIBRARY_BASE}/$1" \
-    | grep -oE '<span class="hidden sm:block">arch</span><span[^>]*>[^<]+' \
+  _fetch_page "${LIBRARY_BASE}/$1" | tr '\n' ' ' \
+    | grep -oE '<span class="hidden sm:block">arch</span>[[:space:]]*<span[^>]*>[^<]+' \
     | head -n 1 | sed -E 's#.*>##' || true
 }
 
@@ -640,13 +644,26 @@ _tag_page_arch() {
 # again (so they can be accepted) instead of skipped. Echoes the count kept.
 _vet_candidates() {
   local fam="$1" out="$2" caps="$3" src="$4" mf ids="" t code id size arch kept=0 cat_tags rev_tags
-  local page_arch arch_note min roles role coder notes today revet="no" caps_list
-  caps_list="$(printf '%s' "$caps" | sed 's/ /, /g')"
+  local page_arch arch_note min roles role coder notes today revet="no" caps_list tags_in rt
+  # A family page that can't be read gives "?": daily only, and nothing
+  # from this family is accepted live, since its roles may be incomplete.
+  if [ "$caps" = "?" ]; then caps=""; caps_list="capabilities unknown"; [ "$src" = "C" ] && src="N"
+  else caps_list="$(printf '%s' "$caps" | sed 's/ /, /g')"; fi
   [ "$src" = "C" ] && [ "$ACCEPT_NEW" = "yes" ] && revet="yes"
   mf="$(mktemp)"; today="$(date +%Y-%m-%d)"
+  tags_in="$(cat)"
   cat_tags="$(catalog_tags | grep -E "^${fam//./[.]}:" || true)"
-  rev_tags=""
-  [ "$revet" = "yes" ] || rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
+  rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
+  if [ "$revet" = "yes" ]; then
+    # Pending tags on this run's list are vetted again, so only those that
+    # aren't seed the alias IDs (an alias of a pending tag that dropped off
+    # the page must not be accepted beside it).
+    local seed=""
+    for rt in $rev_tags; do
+      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -qxF -- "$rt" || seed="${seed} ${rt}"
+    done
+    rev_tags="$seed"
+  fi
   for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
@@ -680,7 +697,9 @@ _vet_candidates() {
       printf '%s|%s|%s|%s|%s|%s|yes|%s\n' "$src" "$min" "$t" "$size" "$arch" "$role" "$notes" >> "$out"
     done
     kept=$((kept+1))
-  done
+  done <<EOF_TAGS
+$tags_in
+EOF_TAGS
   rm -f "$mf"
   echo "$kept"
 }
@@ -841,6 +860,9 @@ build_catalog_proposal() {
       accepted="${accepted}${ctag}"$'\n'
       continue
     fi
+    # Re-vetted for --accept-new but not accepted: its old comment stays,
+    # and no second one is added, so comments never pile up.
+    if _is_suggested "$ctag"; then continue; fi
     grep -q '^# --- Suggested by --refresh-catalog' "$tmp" || printf '%s\n' "$REVIEW_HEADER" >> "$tmp"
     printf '# REVIEW: %s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
     added=$((added+1))
@@ -849,7 +871,8 @@ build_catalog_proposal() {
     # Drop every pending "# REVIEW:" line for an accepted tag, then append
     # the accepted rows as live rows.
     filtered="$(mktemp)"
-    awk -F'|' -v list="$accepted" 'BEGIN { n = split(list, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") acc[a[i]] = 1 }
+    # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
+    awk -F'|' -v list="$(printf '%s' "$accepted" | tr '\n' ' ')" 'BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") acc[a[i]] = 1 }
       index($0, "# REVIEW: ") == 1 && ($2 in acc) { next } { print }' "$tmp" > "$filtered"
     mv "$filtered" "$tmp"
     printf '%s\n' "$acc_hdr" >> "$tmp"
