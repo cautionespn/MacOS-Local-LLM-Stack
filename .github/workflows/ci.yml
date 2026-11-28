@@ -402,18 +402,40 @@ jobs:
             exec /bin/df "$@"
           fi
           EOF
-          # Registry impersonator for the refresh tests only (kept out of
-          # fakebin so no other test sees it): 200 for tags in FAKE_LIVE,
-          # 404 for any other manifest, empty body for anything else.
+          # Registry and ollama.com impersonator for the refresh tests only (kept
+          # out of fakebin so no other test sees it): 200 for tags in FAKE_LIVE,
+          # 404 for any other manifest; ollama.com tags pages and the
+          # library?sort=newest index come from files in FAKE_PAGES.
           mkdir -p "$RUNNER_TEMP/fakecurl"
           cat > "$RUNNER_TEMP/fakecurl/curl" <<'EOF'
           #!/bin/bash
-          url=""; out=""; prev=""
-          for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+          url=""; out=""; prev=""; wfmt=""
+          for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-w" ] && wfmt="$a"; prev="$a"; done
           [ -z "${FAKE_REG_DOWN:-}" ] || exit 7
+          # ollama.com pages: tags pages and library?sort=newest from FAKE_PAGES.
+          case "$url" in
+            https://ollama.com/library*)
+              [ -z "${FAKE_WEB_DOWN:-}" ] || exit 7
+              case "$url" in
+                *'?sort=newest') f="${FAKE_PAGES:-/nonexistent}/newest.html" ;;
+                */tags) n="${url#*/library/}"; f="${FAKE_PAGES:-/nonexistent}/${n%/tags}.tags.html" ;;
+                *) f=/nonexistent ;;
+              esac
+              [ -f "$f" ] || exit 22
+              cat "$f"; exit 0 ;;
+          esac
           # Manifest fetch into a file (not the -o /dev/null status probes).
           if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
             t="${url#*/v2/library/}"; tag="${t%%/manifests/*}:${t##*/manifests/}"
+            if [ -n "$wfmt" ]; then
+              # Status-reporting fetch (refresh): a body only for tags in FAKE_LIVE.
+              # FAKE_ALIAS "a=b" serves b's manifest for a; FAKE_SIZES "tag=bytes".
+              case " ${FAKE_LIVE:-} " in *" $tag "*) ;; *) printf '404 page not found' > "$out"; printf '404'; exit 0 ;; esac
+              canon="$tag"; for a in ${FAKE_ALIAS:-}; do [ "${a%%=*}" = "$tag" ] && canon="${a#*=}"; done
+              size=1000000000; for s in ${FAKE_SIZES:-}; do [ "${s%%=*}" = "$canon" ] && size="${s#*=}"; done
+              printf '{"m":"%s","config":{"size":500},"layers":[{"size":%s}]}' "$canon" "$size" > "$out"
+              printf '200'; exit 0
+            fi
             printf 'manifest:%s:v1' "$tag" > "$out"; exit 0
           fi
           case "$url" in
@@ -854,6 +876,98 @@ jobs:
           printf 'y\n' | HOME="$h" PATH="$RUNNER_TEMP/deadcurl:$PATH" ./llmstack-macos.sh --refresh-catalog-apply
           diff -q "$c" "$RUNNER_TEMP/before.catalog" >/dev/null || { echo "FAIL: leftover proposal was applied"; exit 1; }
           echo "ok   leftover proposal ignored"
+
+      # 3.8.0: candidates come from each family's ollama.com tags page, one
+      # per model; --discover scans library?sort=newest without a :latest
+      # rule (deepthought LLM-016: qwen3.8-flash-next has no :latest).
+      - name: 'Refresh 3.8.0: tags page, one per model, aliases skipped, SIZE and ARCH filled'
+        run: |
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' \
+            '# --- Daily ---' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' \
+            '# --- Light ---' '4|granite4.2:3b|2.2|dense|light|yes|light' \
+            '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|old all-REVIEW form' > "$c"
+          pages="$(mktemp -d)"
+          for x in 27b 27b-q4_K_M 27b-coding-mtp-q4_K_M 35b 35b-a3b 35b-a3b-bf16 35b-a3b-mlx-bf16 122b latest; do
+            printf '<a href="/library/qwen3.6:%s" class="t">%s</a>\n' "$x" "$x"
+          done > "$pages/qwen3.6.tags.html"
+          # granite4.2 has no page here: it must fall back to the size probes.
+          export FAKE_PAGES="$pages"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:27b qwen3.6:27b-q4_K_M qwen3.6:35b qwen3.6:35b-a3b-bf16 qwen3.6:122b granite4.2:8b granite4.2:30b"
+          export FAKE_ALIAS="qwen3.6:35b=qwen3.6:35b-a3b"
+          export FAKE_SIZES="qwen3.6:27b=17769076433 qwen3.6:35b-a3b=22621313881 qwen3.6:122b=80999999500"
+          out="$(HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh --refresh-catalog 2>&1)"; echo "$out"
+          p="$c.proposed"; cat -n "$p"
+          has()  { grep -qF -- "$1" "$p" || { echo "::error::[refresh 3.8.0] missing: $1"; exit 1; }; echo "ok   has: $1"; }
+          hasnt() { if grep -qF -- "$1" "$p"; then echo "::error::[refresh 3.8.0] unexpected: $1"; exit 1; fi; echo "ok   hasn't: $1"; }
+          has '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.'
+          has '# REVIEW: REVIEW|qwen3.6:122b|81.0|REVIEW|'
+          has '# REVIEW: REVIEW|granite4.2:30b|1.1|REVIEW|'
+          hasnt 'qwen3.6:35b|'; hasnt 'qwen3.6:latest'; hasnt 'qwen3.6:27b-q4_K_M'; hasnt 'qwen3.6:35b-a3b-bf16'; hasnt 'mtp'; hasnt 'mlx'
+          [ "$(grep -c 'granite4.2:8b' "$p")" -eq 1 ] || { echo "::error::[refresh 3.8.0] old-form suggestion duplicated"; exit 1; }
+          [ "$(grep -c '^# --- Suggested by --refresh-catalog' "$p")" -eq 1 ] || { echo "::error::[refresh 3.8.0] header count"; exit 1; }
+          echo "$out" | grep -q 'qwen3.6: 2 new candidate(s)' || { echo "::error::[refresh 3.8.0] progress line"; exit 1; }
+          echo "$out" | grep -q 'Tags page unavailable for granite4.2; probed common sizes instead.' || { echo "::error::[refresh 3.8.0] fallback not reported"; exit 1; }
+          if grep -qE '^REVIEW\|' "$p"; then echo "::error::[refresh 3.8.0] an unreviewed row is live"; exit 1; fi
+          echo "ok   tags page, filter, alias, SIZE (rounded up), fallback"
+          # A family that publishes only builds yields its q4_K_M tag; -a<N>b is moe.
+          printf '%s\n' '125b-a6b-bf16' '125b-a6b-mlx-bf16' '125b-a6b-nvfp4' '125b-a6b-q4_K_M' '125b-a6b-q8_0' '125b-mlx' \
+            | sed 's#.*#<a href="/library/qwen3.6:&">#' > "$pages/qwen3.6.tags.html"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b granite4.2:3b qwen3.6:125b-a6b-q4_K_M qwen3.6:125b-a6b-bf16"
+          export FAKE_SIZES="qwen3.6:125b-a6b-q4_K_M=120058267927"
+          HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh --refresh-catalog >/dev/null 2>&1
+          has '# REVIEW: REVIEW|qwen3.6:125b-a6b-q4_K_M|120.1|moe|'
+          hasnt 'qwen3.6:125b-a6b-bf16'
+          echo "ok   builds-only family yields q4_K_M, ARCH moe"
+
+      - name: 'Refresh 3.8.0: --discover reads the newest families, needs no :latest, stops at 60'
+        run: |
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' > "$c"
+          pages="$(mktemp -d)"
+          printf '<a href="/library/qwen3.6:35b-a3b">\n' > "$pages/qwen3.6.tags.html"
+          { echo '<a href="/library/qwen3.6">'; echo '<a href="/library/flashy-next">'; echo '<a href="/library/flashy-next">'
+            echo '<a href="/library/nopage">'
+            for i in $(seq -w 1 70); do echo "<a href=\"/library/fam$i\">"; done; } > "$pages/newest.html"
+          printf '<a href="/library/flashy-next:125b-a6b-q4_K_M">\n<a href="/library/flashy-next:125b-mlx">\n' > "$pages/flashy-next.tags.html"
+          printf '<a href="/library/fam70:7b">\n' > "$pages/fam70.tags.html"
+          export FAKE_PAGES="$pages"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b flashy-next:125b-a6b-q4_K_M fam70:7b"
+          export FAKE_SIZES="flashy-next:125b-a6b-q4_K_M=120058267927"
+          run() { HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh "$@" 2>&1; }
+          out="$(run --refresh-catalog)"
+          if grep -q 'flashy-next' "$c.proposed"; then echo "::error::[discover] scanned without --discover"; exit 1; fi
+          out="$(run --refresh-catalog --discover)"; echo "$out"
+          grep -qF '# REVIEW: REVIEW|flashy-next:125b-a6b-q4_K_M|120.1|moe|' "$c.proposed" \
+            || { echo "::error::[discover] family without :latest not suggested"; exit 1; }
+          echo "$out" | grep -q 'scanning the 60 newest library families' || { echo "::error::[discover] limit not applied"; exit 1; }
+          echo "$out" | grep -q 'nopage: tags page unavailable' || { echo "::error::[discover] missing page not reported"; exit 1; }
+          if grep -q 'fam70' "$c.proposed"; then echo "::error::[discover] went past DISCOVER_NEWEST"; exit 1; fi
+          echo "ok   --discover: no :latest needed, newest 60 only, missing page fails soft"
+          rm -f "$pages/newest.html"; out="$(run --refresh-catalog --discover)"
+          echo "$out" | grep -q 'Could not fetch the library index; skipping discovery.' || { echo "::error::[discover] index failure not reported"; exit 1; }
+          echo "ok   index failure fails soft"
+
+      - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'
+        run: |
+          . "$RUNNER_TEMP/simulate.sh"
+          base="$(mktemp -d)"; HOME="$base" ./llmstack-macos.sh --recommend >/dev/null 2>&1
+          cat="$RUNNER_TEMP/pending.catalog"; cp "$base/.config/llmstack/models.catalog" "$cat"
+          label="no suggestions"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
+          reject 'await review'
+          printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
+            '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
+            '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' >> "$cat"
+          label="recommend pending"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
+          expect '^3 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+          expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
+          expect 'delete the leading "# REVIEW: " in .*models\.catalog\.$'
+          label="recommend small machine"; out="$(simulate 'Apple M1' 8 8 '' "$cat")"
+          expect '^3 suggested model'; reject 'Would fit this machine'
+          label="sync pending"; export FAKE_LIVE="llama3.3:70b"
+          sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
+          [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
+          expect '^3 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\)$'
 
       # ---------------------------------------------------------------------
       # Live tag guard (replaces the old static "fictional tag" blocklist,

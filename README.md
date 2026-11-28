@@ -94,11 +94,11 @@ Finally, turn on web search: **Admin → Settings → Web Search**, set *Enable*
 | `--install` | Install or repair. Default when no mode is given. |
 | `--update` | Update Ollama, Open WebUI, and the SearXNG image. Backs up data first, then reports how stale the model catalogue has become. `--upgrade` is a synonym. |
 | `--status` | Print component health. Changes nothing. |
-| `--recommend` | Print detected hardware and suitable models. Installs nothing. |
+| `--recommend` | Print detected hardware and suitable models, and any suggested models waiting for your review. Installs nothing. |
 | `--sync-models` | Pull the recommended models you choose, then offer each other installed model for removal. Interactive; every prompt defaults to no. See [Syncing models](#syncing-models). |
 | `--uninstall` | Guided teardown, confirming every step. |
 | `--check-models` | Validate every catalogue tag against the Ollama registry and fix the VERIFIED column in place. |
-| `--refresh-catalog` | Write `models.catalog.proposed`: tags revalidated in place, plus newer variants in your families as `# REVIEW:` suggestions. Never touches the live file. Add `--discover` to also scan for new families. |
+| `--refresh-catalog` | Write `models.catalog.proposed`: tags revalidated in place, plus the other models your families publish as `# REVIEW:` suggestions. Never touches the live file. Add `--discover` to also scan the 60 newest library families. |
 | `--refresh-catalog-apply` | As above, then replace the live catalogue after a backup and confirmation, setting `Last-Updated` to today. Accepts `--discover`. |
 | `--version` | Print the script version and exit. |
 | `--help` | Full documentation. |
@@ -119,8 +119,9 @@ Every mode is safe to re-run. The installer checks state before acting and never
 --no-model             Install the services without downloading a model.
 --no-drawthings        Skip Draw Things.
 --discover             With --refresh-catalog / --refresh-catalog-apply only:
-                       also scrape the Ollama library for new model families.
-                       Fail-soft — a failed scrape still yields a proposal.
+                       also scan the 60 newest families in the Ollama library
+                       (about 1-2 minutes, progress shown). Fail-soft — a
+                       failed scrape still yields a proposal.
 ```
 
 **Settings carry over between runs.** The installer reads `~/.config/llmstack/config` first, then applies the options you pass, so a plain re-run keeps your SearXNG URL, ports and bind address. `--searxng-port` switches a remote install back to local SearXNG; `--searxng-url` wins if you pass both. The `DETECTED SYSTEM` summary shows the web-search and Open WebUI settings the run will use.
@@ -275,19 +276,27 @@ all built on the Ollama registry manifest endpoint (a live tag returns HTTP
 | Command | What it does |
 |---|---|
 | `--check-models` | Probes every catalogue tag. Corrects the VERIFIED column in place (`200` → `yes`, `404` → `no`) after backing up the file. Flags dead tags. |
-| `--refresh-catalog` | Writes `models.catalog.proposed` alongside the live file — never touching the live one. Walks the file in order, re-validating each row where it stands and commenting out dead ones in place, then suggests newer size variants within your existing families as `# REVIEW:` comments. Review it, then `mv` it into place if you approve. |
+| `--refresh-catalog` | Writes `models.catalog.proposed` alongside the live file — never touching the live one. Walks the file in order, re-validating each row where it stands and commenting out dead ones in place, then suggests the other models your existing families publish as `# REVIEW:` comments. Review it, then `mv` it into place if you approve. |
 | `--refresh-catalog-apply` | Same, but replaces the live catalogue with the proposal after a backup and a confirmation prompt, and sets `Last-Updated` to today — confirming the diff is your review. |
 
 `--update` runs `--check-models` automatically, so a routine update also
 corrects the VERIFIED column and warns you about retired tags.
 
-**Discovery.** By default `--refresh-catalog` only looks *within* the model
-families already in your catalogue — the reliable path, since it never leaves
-the manifest API. Add `--discover` to also scrape `ollama.com/library` for
-*new* families you don't yet track. That scrape is the one fragile piece
-(HTML changes silently), so it is wholly fail-soft: if it fails, you still get
-a proposal built from validated tags and family variants, just without the
-newly-discovered families.
+**Where suggestions come from.** The Ollama registry can't list a family's
+tags, so `--refresh-catalog` reads each family's tags page on ollama.com
+(for example `ollama.com/library/qwen3.6/tags`) and keeps one tag per model:
+`latest` and builds such as `-q4_K_M`, `-bf16`, `-mlx` or `-nvfp4` are left
+out, and a tag that serves the same model as one you already have (the
+same manifest, such as `qwen3.6:35b` and `qwen3.6:35b-a3b`) is skipped. If a
+family's page can't be read, that family falls back to probing common sizes
+(`8b`, `27b`, `70b` and so on), and the run says so.
+
+**Discovery.** Add `--discover` to also scan the 60 newest families in the
+library (`ollama.com/library?sort=newest`) the same way. A family no longer
+needs a `:latest` tag; some, like `qwen3.8-flash-next`, publish none. The
+scrape is HTML, which changes silently, so it is wholly fail-soft: if it
+fails, you still get a proposal built from validated tags and your families'
+other models.
 
 **Everything here is fail-soft and offline-safe.** If the registry can't be
 reached, each command says so and changes nothing — which is also why they're
@@ -295,13 +304,23 @@ safe to run in CI with no network access. Nothing ever reaches the catalogue
 without a manifest confirmation, so a broken scrape or a bad guess can't
 introduce a tag that doesn't exist.
 
-Every candidate, whether a variant probed within a family or a family found
-by discovery, is confirmed against the registry before it appears in the
-proposal. It arrives as a comment, with every judgment column marked
-`REVIEW`:
+Every candidate, whether from one of your families or found by discovery,
+is confirmed against the registry before it appears in the proposal. It
+arrives as a comment. SIZE is the download size from the registry manifest,
+rounded up; ARCH is `moe` when the tag names its active parameters (such as
+`35b-a3b`). The judgment columns stay `REVIEW`:
 
 ```
-# REVIEW: REVIEW|qwen3.6:27b|REVIEW|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, SIZE, ARCH, ROLE and NOTES.
+# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.
+```
+
+`--recommend` and `--sync-models` say how many suggestions are waiting and
+which of them would fit this machine:
+
+```
+2 suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
+  Would fit this machine: qwen3.6:27b (17.8 GB)
+  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading "# REVIEW: " in /Users/you/.config/llmstack/models.catalog.
 ```
 
 To adopt one, fill in the fields and delete the leading `# REVIEW: `.
@@ -807,6 +826,13 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.8.0
+
+- **Catalogue refresh finds the models that actually exist.** `--refresh-catalog` used to guess tags from a fixed list of sizes, so it never saw sizes like `35b` or `122b`, and `--discover` kept only families with a `:latest` tag, which hid families such as `qwen3.8-flash-next`. It now reads each family's tags page on ollama.com (the registry has no tag list) and keeps one tag per model, skipping builds and aliases. Suggestions come with SIZE, and ARCH for MoE tags, filled in from the registry, but stay commented out until you review them. A family whose page can't be read falls back to the old size probes.
+- **`--discover` works again and scans the 60 newest families.** On macOS the option never took effect: the mode passed `yes` and the refresh code checked for `discover`. It now reads `ollama.com/library?sort=newest`, with a progress line per family.
+- **Suggestions are no longer silent.** `--recommend` and `--sync-models` say how many `# REVIEW:` suggestions are waiting and which would fit this machine. Previously a confirmed `--refresh-catalog-apply` added them and nothing ever mentioned them, which made it look as if the refresh had found nothing new.
+- **Verified:** stub-tested in CI against a stub registry and stub ollama.com pages: tags-page candidates, the build-tag filter, the builds-only fallback, aliases, SIZE rounding, ARCH, the size-probe fallback, `--discover` with no `:latest` and its 60-family limit, an unreachable index, and the report in both modes. Real pages and manifests were checked from a Mac on 2026-11-28: the registry's tag list returns 404, the tags pages list every tag, and manifest sizes match the website. **Not verified:** a full real refresh on a Mac with this version, and the new parsing under macOS's own `awk`; CI runs it with `mawk`.
 
 ### v3.7.0
 

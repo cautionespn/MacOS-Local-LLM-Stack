@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.7.0
+# llmstack-macos.sh  v3.8.0
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="3.7.0"
+SCRIPT_VERSION="3.8.0"
 CATALOG_DATE="2026-09-30"
 # The script version in which the built-in catalogue rows last changed.
 # Written into every built-in catalogue; --sync-models offers to replace a
@@ -409,10 +409,14 @@ report_catalog_age() {
 # --refresh-catalog both exit 0 even when every probe fails.
 REGISTRY_BASE="https://registry.ollama.ai/v2/library"
 REGISTRY_ACCEPT="application/vnd.docker.distribution.manifest.v2+json"
-# Common size tokens probed when looking for newer variants within a family
-# already in the catalogue. Each candidate is manifest-confirmed before it is
-# ever proposed, so a wrong guess simply 404s and is discarded.
+# Candidates come from each family's tags page on ollama.com: the registry
+# has no tag-list endpoint (tags/list is 404, LLM-017, 2026-11-28). These
+# size tokens are only the fallback when a catalogue family's page can't be
+# read. Every candidate is manifest-confirmed before it is ever proposed.
 PROBE_SIZES="1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b"
+LIBRARY_BASE="https://ollama.com/library"
+# --discover scans this many of the newest library families.
+DISCOVER_NEWEST=60
 
 # Trim leading/trailing whitespace safely. Never use xargs for this: it
 # treats quotes specially and mangles NOTES containing apostrophes.
@@ -521,52 +525,182 @@ validate_catalog_tags() {
 }
 
 # ---------------------------------------------------------------------------
-# Part B-lite: probe common tag patterns within each catalogue family for
-# variants not already present. Registry-only; every hit is manifest-
-# confirmed. Echoes confirmed new "family:tag" candidates, one per line.
+# Part B: candidates from the tags a family actually publishes.
+# Until 3.8.0 this guessed <family>:<size> from PROBE_SIZES and, with
+# --discover, required a live :latest. Both hid real models: sizes such as
+# 35b and 122b were never probed, and qwen3.8-flash-next has no :latest
+# (deepthought, LLM-016). All fetches are fail-soft.
 # ---------------------------------------------------------------------------
-probe_family_variants() {
-  local families existing fam base suffix cand
-  families="$(catalog_families)"
-  existing="$(catalog_tags)"
-  for fam in $families; do
-    for base in $PROBE_SIZES; do
-      for suffix in "" "-instruct"; do
-        cand="${fam}:${base}${suffix}"
-        printf '%s\n' "$existing" | grep -qx "$cand" && continue
-        if [ "$(registry_probe "$cand")" = "LIVE" ]; then
-          printf '%s\n' "$cand"
-        fi
-      done
-    done
+
+# Fetch an ollama.com page to stdout; prints nothing on any failure.
+_fetch_page() {
+  curl -s -f --max-time 15 "$1" 2>/dev/null || true
+}
+
+# Tags listed on a family's tags page, one per line, unique.
+_page_tags() {
+  local fam="$1"
+  _fetch_page "${LIBRARY_BASE}/${fam}/tags" \
+    | grep -oE "href=\"/library/${fam//./\\.}:[^\"]+\"" \
+    | sed -E 's#^href="/library/[^:]+:##; s#"$##' \
+    | awk '!seen[$0]++' || true
+}
+
+# One tag per model, not one per build: drop latest and any tag with a
+# build token (quantization or format); if nothing is left, keep the tags
+# whose only build token is a final q4_K_M (families that publish only
+# builds, e.g. qwen3.8-flash-next:125b-a6b-q4_K_M). Prints longest first,
+# so that of two aliases the more explicit name is kept.
+_filter_tags() {
+  awk '
+    function build(x) { x = tolower(x); return x ~ /^(q[0-9].*|fp16|bf16|nvfp4|mxfp8|mlx.*|mtp.*|dflash.*)$/ }
+    $0 == "" || $0 == "latest" { next }
+    {
+      n = split($0, tok, "-"); nb = 0; lastq = 0
+      for (i = 1; i <= n; i++) if (build(tok[i])) { nb++; if (i == n && tolower(tok[i]) == "q4_k_m") lastq = 1 }
+      if (nb == 0) keep[++k] = $0
+      else if (nb == 1 && lastq) q4[++m] = $0
+    }
+    END {
+      if (k) { for (i = 1; i <= k; i++) print length(keep[i]) "\t" keep[i] }
+      else   { for (i = 1; i <= m; i++) print length(q4[i]) "\t" q4[i] }
+    }' | sort -t "$(printf '\t')" -k1,1nr -k2,2 | cut -f2 || true
+}
+
+# Download a tag's manifest into file $2; echoes the HTTP status.
+_fetch_manifest() {
+  curl -s -o "$2" -w '%{http_code}' --max-time 15 -H "Accept: ${REGISTRY_ACCEPT}" \
+    "${REGISTRY_BASE}/${1%%:*}/manifests/${1##*:}" 2>/dev/null || echo "000"
+}
+
+# SIZE_GB from a manifest: config plus layers, in 10^9 bytes, rounded UP to
+# one decimal so a suggestion never understates what it needs. REVIEW if
+# no size can be read.
+_manifest_size_gb() {
+  grep -oE '"size"[[:space:]]*:[[:space:]]*[0-9]+' "$1" 2>/dev/null \
+    | grep -oE '[0-9]+$' \
+    | awk '{ s += $1 } END { if (s <= 0) { print "REVIEW"; exit }
+                             x = s / 100000000; c = int(x); if (c < x) c++; printf "%.1f\n", c / 10 }' || true
+}
+
+# ARCH: moe when a token reads a<digits>b (35b-a3b, 26b-a4b-it-qat), else
+# REVIEW. Nothing infers dense.
+_tag_arch() {
+  case "-${1}-" in
+    *-a[0-9]b-*|*-a[0-9][0-9]b-*|*-a[0-9][0-9][0-9]b-*) printf 'moe' ;;
+    *) printf 'REVIEW' ;;
+  esac
+}
+
+# Vet a family's candidate tags (stdin, best first) and append each new one
+# to file $2 as "tag|size|arch". $1 is the family. Skips tags already in
+# the catalogue or already suggested, tags the registry doesn't serve, and
+# aliases: a manifest ID (as --sync-models computes it) equal to that of a
+# catalogue tag of this family or of a candidate already kept.
+# Echoes how many were kept.
+_vet_candidates() {
+  local fam="$1" out="$2" mf ids="" t code id size arch kept=0 cat_tags
+  mf="$(mktemp)"
+  cat_tags="$(catalog_tags | grep -E "^${fam//./\\.}:" || true)"
+  for t in $cat_tags; do
+    if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
+  done
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    t="${fam}:${t}"
+    printf '%s\n' "$cat_tags" | grep -qxF -- "$t" && continue
+    grep -qF "# REVIEW: REVIEW|${t}|" "$CATALOG" && continue
+    code="$(_fetch_manifest "$t" "$mf")"
+    [ "$code" = "200" ] || continue
+    id="$(_sha256 "$mf" | cut -c1-12)"
+    printf '%s' "$ids" | grep -qxF -- "$id" && continue
+    ids="${ids}${id}"$'\n'
+    size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
+    arch="$(_tag_arch "${t##*:}")"
+    printf '%s|%s|%s\n' "$t" "$size" "$arch" >> "$out"
+    kept=$((kept+1))
+  done
+  rm -f "$mf"
+  echo "$kept"
+}
+
+# The old size guesses, for a catalogue family whose tags page failed.
+_probe_size_tags() {
+  local base suffix
+  for base in $PROBE_SIZES; do
+    for suffix in "" "-instruct"; do printf '%s%s\n' "$base" "$suffix"; done
   done
 }
 
-# ---------------------------------------------------------------------------
-# Part B-full (optional, --discover): scrape ollama.com/library for family
-# names not in the catalogue. FRAGILE (HTML), so wholly fail-soft: any
-# failure yields no candidates and a note, never an error. Every scraped
-# name is manifest-confirmed before being emitted.
-# ---------------------------------------------------------------------------
-discover_new_families() {
-  local html names fam known
-  html="$(curl -s --max-time 15 "https://ollama.com/library" 2>/dev/null || true)"
-  if [ -z "$html" ]; then
-    warn "Could not fetch the library index; skipping discovery." >&2
-    echo "    Proposal is based on validated tags and the family watchlist." >&2
-    return 0
-  fi
-  names="$(printf '%s' "$html" \
+# Family names from library?sort=newest, in page order, not already in the
+# catalogue, at most DISCOVER_NEWEST. FRAGILE (HTML), so fail-soft.
+_newest_families() {
+  local known
+  known="$(catalog_families)"
+  _fetch_page "${LIBRARY_BASE}?sort=newest" \
     | grep -oE 'href="/library/[a-zA-Z0-9._-]+"' \
     | sed -E 's#href="/library/([^"]+)"#\1#' \
-    | sort -u)"
-  known="$(catalog_families)"
-  for fam in $names; do
-    printf '%s\n' "$known" | grep -qx "$fam" && continue
-    if [ "$(registry_probe "${fam}:latest")" = "LIVE" ]; then
-      printf '%s\n' "$fam"
+    | awk '!seen[$0]++' \
+    | while IFS= read -r f; do printf '%s\n' "$known" | grep -qxF -- "$f" || printf '%s\n' "$f"; done \
+    | head -n "$DISCOVER_NEWEST" || true
+}
+
+# Collect candidates into file $1: every catalogue family, and with $2 =
+# "yes" the newest library families. One progress line per family.
+collect_candidates() {
+  local out="$1" discover="$2" fams fam n i=0 tags k
+  fams="$(catalog_families)"
+  n="$(printf '%s\n' "$fams" | grep -c . || true)"
+  log "Looking for new tags in the $n families already in your catalogue"
+  for fam in $fams; do
+    i=$((i+1))
+    tags="$(_page_tags "$fam" | _filter_tags)"
+    if [ -n "$tags" ]; then
+      k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+      printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
+    else
+      printf '  [%d/%d] %s: Tags page unavailable for %s; probed common sizes instead.\n' "$i" "$n" "$fam" "$fam"
+      k="$(_probe_size_tags | _vet_candidates "$fam" "$out")"
+      printf '         %s new candidate(s) from the size probes\n' "$k"
     fi
   done
+  [ "$discover" = "yes" ] || return 0
+  fams="$(_newest_families)"
+  if [ -z "$fams" ]; then
+    warn "Could not fetch the library index; skipping discovery."
+    return 0
+  fi
+  n="$(printf '%s\n' "$fams" | grep -c . || true)"
+  log "Discovering: scanning the $n newest library families"
+  i=0
+  for fam in $fams; do
+    i=$((i+1))
+    tags="$(_page_tags "$fam" | _filter_tags)"
+    if [ -z "$tags" ]; then
+      printf '  [%d/%d] %s: tags page unavailable\n' "$i" "$n" "$fam"
+      continue
+    fi
+    k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+    printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
+  done
+}
+
+# Pending suggestions: --recommend and --sync-models print how many
+# "# REVIEW:" lines wait in the catalogue and which would fit the budget.
+# Before 3.8.0 a confirmed apply added them and nothing ever said so
+# (deepthought, LLM-016).
+report_pending_suggestions() {
+  local n fits
+  [ -f "$CATALOG" ] || return 0
+  n="$(grep -c '^# REVIEW:' "$CATALOG" || true)"
+  [ "${n:-0}" -gt 0 ] || return 0
+  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" '
+    { s = $3; gsub(/[ \t]/, "", s); t = $2; gsub(/[ \t]/, "", t) }
+    s ~ /^[0-9]+(\.[0-9]+)?$/ && (s + 0) <= (budget + 0) { out = out (out == "" ? "" : ", ") t " (" s " GB)" }
+    END { print out }' || true)"
+  printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
+  [ -z "$fits" ] || printf '  Would fit this machine: %s\n' "$fits"
+  printf '  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading "# REVIEW: " in %s.\n' "$CATALOG"
 }
 
 # ---------------------------------------------------------------------------
@@ -618,23 +752,20 @@ build_catalog_proposal() {
     esac
   done < "$CATALOG"
 
-  local cands="" fams fam cand
-  cands="$(probe_family_variants)"
-  if [ "$discover" = "discover" ]; then
-    fams="$(discover_new_families)"
-    while IFS= read -r fam; do
-      [ -n "$fam" ] && cands="${cands}"$'\n'"${fam}:latest"
-    done <<< "$fams"
-  fi
-  while IFS= read -r cand; do
+  # Candidates are vetted (live, new, not an alias) as they are collected.
+  # Until 3.8.0 the caller passed "yes" but this compared with "discover",
+  # so --discover never ran on macOS.
+  local cands cand csize carch
+  cands="$(mktemp)"
+  collect_candidates "$cands" "$discover"
+  while IFS='|' read -r cand csize carch; do
     [ -n "$cand" ] || continue
-    # Suggested by an earlier refresh and not yet acted on: don't repeat it.
-    grep -qF "# REVIEW: REVIEW|${cand}|" "$CATALOG" && continue
     grep -qxF "$REVIEW_HEADER" "$tmp" || printf '%s\n' "$REVIEW_HEADER" >> "$tmp"
-    printf '# REVIEW: REVIEW|%s|REVIEW|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, SIZE, ARCH, ROLE and NOTES.\n' \
-      "$cand" >> "$tmp"
+    printf '# REVIEW: REVIEW|%s|%s|%s|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.\n' \
+      "$cand" "$csize" "$carch" >> "$tmp"
     added=$((added+1))
-  done <<< "$cands"
+  done < "$cands"
+  rm -f "$cands"
 
   mv "$tmp" "$proposed"
   PROPOSAL_BUILT="yes"
@@ -923,6 +1054,7 @@ SYSINFO2
     printf '\n  Nothing in the catalogue fits a %s GB budget.\n' "$SYS_USABLE_GB"
     printf '  Add a smaller entry to %s\n' "$CATALOG"
   fi
+  report_pending_suggestions
   report_catalog_age
   printf 'Catalogue file: %s\n' "$CATALOG"
   printf 'Edit it to change these recommendations.\n'
@@ -1033,12 +1165,14 @@ MODES
                     Read-only network probe; changes only that column.
     --refresh-catalog
                     Write models.catalog.proposed: re-validate every tag in
-                    place, comment out dead ones, and suggest newer variants
-                    within your existing families as "# REVIEW:" comments,
-                    which never become live rows until you edit them in.
-                    Never touches the live catalogue or its Last-Updated
-                    line. Add --discover to also scan the Ollama library
-                    for entirely new model families.
+                    place, comment out dead ones, and suggest the other
+                    models your families publish (read from each family's
+                    tags page on ollama.com, one per model, with SIZE and
+                    ARCH filled in) as "# REVIEW:" comments, which never
+                    become live rows until you edit them in. --recommend
+                    and --sync-models list the pending ones. Never touches
+                    the live catalogue or its Last-Updated line. Add
+                    --discover to also scan the ${DISCOVER_NEWEST} newest library families.
     --refresh-catalog-apply
                     As --refresh-catalog, then replace the live catalogue
                     with the proposal after a backup and confirmation,
@@ -1063,9 +1197,10 @@ OPTIONS
                     services first and choosing a model later.
     --no-drawthings Skip the Draw Things installation.
     --discover      Only with --refresh-catalog / --refresh-catalog-apply.
-                    Additionally scrape the Ollama library for new model
-                    families. Fail-soft: if the scrape fails, the proposal
-                    still includes validated tags and family variants.
+                    Also scan the ${DISCOVER_NEWEST} newest families in the Ollama
+                    library (about 1-2 minutes, progress shown). Fail-soft:
+                    if the scrape fails, the proposal still includes
+                    validated tags and your families' other models.
 COMPONENTS
     Homebrew            package manager, installed if missing
     python@3.11         runtime required by Open WebUI
@@ -1739,6 +1874,7 @@ EOF_LIST
   if [ -z "$picks" ]; then
     warn "Nothing in the catalogue fits this machine, so there is nothing to sync."
     echo "    Run --recommend for details."
+    report_pending_suggestions
     exit 0
   fi
   picktags="$(printf '%s\n' "$picks" | cut -d'|' -f1)"
@@ -1769,6 +1905,7 @@ EOF_LIST
   if [ "$reachable" != "yes" ]; then
     printf '  (Registry unreachable: installed picks were not checked for newer builds.)\n'
   fi
+  report_pending_suggestions
 
   # 4. Choose which missing picks to pull and which outdated ones to update.
   while IFS='|' read -r tag size arch roles <&3; do
