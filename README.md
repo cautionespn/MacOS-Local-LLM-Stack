@@ -99,7 +99,7 @@ Finally, turn on web search: **Admin → Settings → Web Search**, set *Enable*
 | `--uninstall` | Guided teardown, confirming every step. |
 | `--check-models` | Validate every catalogue tag against the Ollama registry and fix the VERIFIED column in place. |
 | `--refresh-catalog` | Write `models.catalog.proposed`: tags revalidated in place, plus the other models your families publish as `# REVIEW:` suggestions. Never touches the live file. Add `--discover` to also scan the 60 newest library families. |
-| `--refresh-catalog-apply` | As above, then replace the live catalogue after a backup and confirmation, setting `Last-Updated` to today. Accepts `--discover`. |
+| `--refresh-catalog-apply` | As above, then replace the live catalogue after a backup and confirmation, setting `Last-Updated` to today. Accepts `--discover` and `--accept-new`. |
 | `--version` | Print the script version and exit. |
 | `--help` | Full documentation. |
 
@@ -118,6 +118,10 @@ Every mode is safe to re-run. The installer checks state before acting and never
                        Skips the fit check.
 --no-model             Install the services without downloading a model.
 --no-drawthings        Skip Draw Things.
+--accept-new           With --refresh-catalog / --refresh-catalog-apply only:
+                       add the new models of the families already in your
+                       catalogue as live rows, so they can be picked.
+                       Models found by --discover stay suggestions.
 --discover             With --refresh-catalog / --refresh-catalog-apply only:
                        also scan the 60 newest families in the Ollama library
                        (can take a few minutes; progress shown). Fail-soft — a
@@ -305,13 +309,26 @@ without a manifest confirmation, so a broken scrape or a bad guess can't
 introduce a tag that doesn't exist.
 
 Every candidate, whether from one of your families or found by discovery,
-is confirmed against the registry before it appears in the proposal. It
-arrives as a comment. SIZE is the download size from the registry manifest,
-rounded up; ARCH is `moe` when the tag names its active parameters (such as
-`35b-a3b`). The judgment columns stay `REVIEW`:
+is confirmed against the registry before it appears in the proposal, and
+the script fills in every field itself:
+
+- **SIZE**: the download size from the registry manifest, rounded up.
+- **MIN_RAM**: the smallest machine class (4, 8, 16, 24, 32, 48, 64 GB and
+  up) whose memory the model fits within 72% of. The same rule gives every
+  row of the built-in catalogue.
+- **ARCH**: `moe` when the tag names its active parameters (`35b-a3b`) or
+  the model's page on ollama.com says so (`qwen35moe`); otherwise `dense`,
+  which is the stricter choice for the speed check.
+- **ROLE**: from the capabilities on the family's ollama.com page: a
+  `daily` row, plus `vision` and `reasoning` rows when the family lists
+  vision and thinking. Coder models (`coder`, `codestral`, `devstral`) get
+  a `coding` row only, and embedding models are never suggested.
+- **NOTES**: when and why the row was added.
+
+By default each row arrives as a comment, one per role:
 
 ```
-# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.
+# REVIEW: 32|qwen3.6:27b|17.8|dense|daily|yes|Auto-added 2026-11-28 by --refresh-catalog (arch qwen35; vision, tools, thinking). Edit freely.
 ```
 
 `--recommend` and `--sync-models` say how many suggestions are waiting and
@@ -320,15 +337,22 @@ which of them would fit this machine:
 ```
 2 suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
   Would fit this machine: qwen3.6:27b (17.8 GB)
-  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading "# REVIEW: " in /Users/you/.config/llmstack/models.catalog.
+  To adopt them: run llmstack-macos.sh --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in /Users/you/.config/llmstack/models.catalog.
 ```
 
-To adopt one, fill in the fields and delete the leading `# REVIEW: `.
-Until you do, it can never be recommended. A suggestion already in your file
-is not repeated on the next refresh. Separately, the script never picks any
-live row whose `MIN_RAM` or `SIZE` isn't a number, so a half-edited row is
-ignored too. The tool finds and confirms; you decide what belongs and how
-it's classified.
+**Accepting new models in one step.** `--refresh-catalog-apply --accept-new`
+adds the new models of the families already in your catalogue as live
+rows, under a dated `# --- Added by --accept-new ---` heading, and turns
+any waiting suggestions for those families into live rows too. You still
+see the diff and confirm once. Because each role picks the largest model
+that fits, an accepted model can become your pick, which is the point.
+Models from families found by `--discover` are never accepted this way:
+they stay suggestions until you delete their `# REVIEW: ` yourself, so an
+unfamiliar family can't become a pick unseen.
+
+A suggestion already in your file is not repeated on the next refresh. The
+script never picks a live row whose `MIN_RAM` or `SIZE` isn't a number, so
+a row it couldn't size stays a comment even with `--accept-new`.
 
 Before v3.5.1 the refresh tooling moved every comment to the top of the
 file, which cut section headings off from their rows. It also added
@@ -826,6 +850,12 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.9.0
+
+- **Suggestions arrive complete.** `--refresh-catalog` now fills in MIN_RAM (from the size, by a rule that reproduces every built-in row), ARCH (from the tag or the model's ollama.com page), ROLE (from the family's capabilities: daily, plus vision and reasoning; coding for coder models; embedding models skipped) and NOTES. Nothing needs hand-editing.
+- **`--accept-new`** adds the new models of the families already in your catalogue as live rows in one confirmed `--refresh-catalog-apply`, including suggestions that were waiting. Models found by `--discover` stay suggestions.
+- **Verified:** stub-tested in CI against stub ollama.com family, tag and tags pages: every field, the coder and embedding rules, the MIN_RAM rule against every built-in row, `--accept-new` (own families live, waiting suggestions re-vetted and replaced, discover finds and unsized rows kept as comments, an accepted model then picked), and the flag refused outside a refresh. Page formats were checked in Chrome on 2026-11-28. Each new check was mutation-tested. **Not verified:** a real refresh on a Mac with this version, and the new parsing under macOS's own `awk`; CI runs it with `mawk`.
 
 ### v3.8.0
 

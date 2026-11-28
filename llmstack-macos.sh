@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.8.0
+# llmstack-macos.sh  v3.9.0
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="3.8.0"
+SCRIPT_VERSION="3.9.0"
 CATALOG_DATE="2026-09-30"
 # The script version in which the built-in catalogue rows last changed.
 # Written into every built-in catalogue; --sync-models offers to replace a
@@ -95,6 +95,7 @@ SKIP_DRAWTHINGS="no"
 SKIP_MODEL="no"
 FORCE_MODEL=""
 DISCOVER="no"
+ACCEPT_NEW="no"
 ACTUAL_USER="$(id -un)"
 
 # ---------------------------------------------------------------------------
@@ -417,6 +418,11 @@ PROBE_SIZES="1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b"
 LIBRARY_BASE="https://ollama.com/library"
 # --discover scans this many of the newest library families.
 DISCOVER_NEWEST=60
+# A suggestion's MIN_RAM: the smallest machine class whose memory the model
+# fits within MIN_RAM_FIT_PCT percent of. This reproduces every built-in row
+# (2.2->4, 3.4->8, 6.6/7.6->16, 15/16->24, 18/23->32); CI checks it still does.
+MIN_RAM_FIT_PCT=72
+MIN_RAM_CLASSES="4 8 16 24 32 48 64 96 128 192 256 512"
 
 # Trim leading/trailing whitespace safely. Never use xargs for this: it
 # treats quotes specially and mangles NOTES containing apostrophes.
@@ -592,20 +598,55 @@ _tag_arch() {
   esac
 }
 
-# Vet a family's candidate tags (stdin, best first) and append each new one
-# to file $2 as "tag|size|arch". $1 is the family. Skips tags already in
-# the catalogue or already suggested, tags the registry doesn't serve, and
-# aliases: a manifest ID (as --sync-models computes it) equal to that of a
-# catalogue tag or pending suggestion of this family, or of a candidate
-# already kept. Pending suggestions seed the IDs too: otherwise, once
-# qwen3.6:35b-a3b waits as a suggestion, its alias qwen3.6:35b would be
-# suggested on the next refresh (independent review, 2026-11-28).
-# Echoes how many were kept.
+# True if the catalogue already holds a "# REVIEW:" line for tag $1, in
+# either form (all-REVIEW from 3.7 and earlier, or filled from 3.9.0).
+_is_suggested() {
+  awk -F'|' -v t="$1" 'index($0, "# REVIEW: ") == 1 && $2 == t { f = 1 } END { exit !f }' "$CATALOG"
+}
+
+# MIN_RAM for a SIZE (see MIN_RAM_FIT_PCT), or REVIEW.
+_min_ram_for() {
+  awk -v s="$1" -v pct="$MIN_RAM_FIT_PCT" -v cls="$MIN_RAM_CLASSES" 'BEGIN {
+    if (s !~ /^[0-9]+(\.[0-9]+)?$/) { print "REVIEW"; exit }
+    n = split(cls, c, " ")
+    for (i = 1; i <= n; i++) if (s + 0 <= c[i] * pct / 100) { print c[i]; exit }
+    print "REVIEW" }'
+}
+
+# Capability badges on a family's page (vision tools thinking audio
+# embedding), space-separated; empty when the page can't be read.
+_family_caps() {
+  _fetch_page "${LIBRARY_BASE}/$1" \
+    | grep -oE 'bg-indigo-50[^"]*">[a-z]+</span>' \
+    | sed -E 's#.*">([a-z]+)</span>#\1#' \
+    | awk '!seen[$0]++' | tr '\n' ' ' | sed 's/ $//' || true
+}
+
+# The "arch" a tag's page shows (qwen35moe, gemma4...), or empty.
+_tag_page_arch() {
+  _fetch_page "${LIBRARY_BASE}/$1" \
+    | grep -oE '<span class="hidden sm:block">arch</span><span[^>]*>[^<]+' \
+    | head -n 1 | sed -E 's#.*>##' || true
+}
+
+# Vet a family's candidate tags (stdin, best first) and append a full row
+# per role to file $2 as "<src>|MIN_RAM|TAG|SIZE|ARCH|ROLE|yes|NOTES", where
+# <src> is $4 (C: a catalogue family, D: found by --discover). $1 is the
+# family, $3 its capability badges. Skips tags already in the catalogue or
+# already suggested, tags the registry doesn't serve, and aliases: a
+# manifest ID (as --sync-models computes it) equal to that of a catalogue
+# tag or pending suggestion of this family, or of a candidate already kept.
+# With --accept-new, pending suggestions of a catalogue family are vetted
+# again (so they can be accepted) instead of skipped. Echoes the count kept.
 _vet_candidates() {
-  local fam="$1" out="$2" mf ids="" t code id size arch kept=0 cat_tags rev_tags
-  mf="$(mktemp)"
+  local fam="$1" out="$2" caps="$3" src="$4" mf ids="" t code id size arch kept=0 cat_tags rev_tags
+  local page_arch arch_note min roles role coder notes today revet="no" caps_list
+  caps_list="$(printf '%s' "$caps" | sed 's/ /, /g')"
+  [ "$src" = "C" ] && [ "$ACCEPT_NEW" = "yes" ] && revet="yes"
+  mf="$(mktemp)"; today="$(date +%Y-%m-%d)"
   cat_tags="$(catalog_tags | grep -E "^${fam//./[.]}:" || true)"
-  rev_tags="$(sed -n 's/^# REVIEW: REVIEW|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
+  rev_tags=""
+  [ "$revet" = "yes" ] || rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "$CATALOG" | grep -E "^${fam//./[.]}:" || true)"
   for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
@@ -613,15 +654,31 @@ _vet_candidates() {
     [ -n "$t" ] || continue
     t="${fam}:${t}"
     printf '%s\n' "$cat_tags" | grep -qxF -- "$t" && continue
-    grep -qF "# REVIEW: REVIEW|${t}|" "$CATALOG" && continue
+    if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
     printf '%s' "$ids" | grep -qxF -- "$id" && continue
     ids="${ids}${id}"$'\n'
     size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
-    arch="$(_tag_arch "${t##*:}")"
-    printf '%s|%s|%s\n' "$t" "$size" "$arch" >> "$out"
+    min="$(_min_ram_for "$size")"
+    arch="$(_tag_arch "${t##*:}")"; arch_note="from tag"
+    if [ "$arch" != "moe" ]; then
+      page_arch="$(_tag_page_arch "$t")"
+      arch="dense"; arch_note="${page_arch:-unknown}"
+      case "$page_arch" in *moe*) arch="moe" ;; esac
+    fi
+    case "$t" in *coder*|*codestral*|*devstral*) coder="yes" ;; *) coder="no" ;; esac
+    if [ "$coder" = "yes" ]; then roles="coding"
+    else
+      roles="daily"
+      case " $caps " in *" vision "*) roles="$roles vision" ;; esac
+      case " $caps " in *" thinking "*) roles="$roles reasoning" ;; esac
+    fi
+    notes="Auto-added ${today} by --refresh-catalog (arch ${arch_note}; ${caps_list:-no capabilities listed}). Edit freely."
+    for role in $roles; do
+      printf '%s|%s|%s|%s|%s|%s|yes|%s\n' "$src" "$min" "$t" "$size" "$arch" "$role" "$notes" >> "$out"
+    done
     kept=$((kept+1))
   done
   rm -f "$mf"
@@ -649,25 +706,29 @@ _newest_families() {
     | head -n "$DISCOVER_NEWEST" || true
 }
 
-# Collect candidates into file $1: every catalogue family, and with $2 =
-# "yes" the newest library families. One progress line per family.
+# Collect candidate rows into file $1 (see _vet_candidates): every
+# catalogue family, and with $2 = "yes" the newest library families. A
+# family with the embedding capability yields nothing. One progress line
+# per family.
 collect_candidates() {
-  local out="$1" discover="$2" fams fam n i=0 tags raw k
+  local out="$1" discover="$2" fams fam n i=0 tags raw k caps
   fams="$(catalog_families)"
   n="$(printf '%s\n' "$fams" | grep -c . || true)"
   log "Looking for new tags in the $n families already in your catalogue"
   for fam in $fams; do
     i=$((i+1))
+    caps="$(_family_caps "$fam")"
+    case " $caps " in *" embedding "*) printf '  [%d/%d] %s: embedding models, skipped\n' "$i" "$n" "$fam"; continue ;; esac
     raw="$(_page_tags "$fam")"
     if [ -z "$raw" ]; then
-      k="$(_probe_size_tags | _vet_candidates "$fam" "$out")"
+      k="$(_probe_size_tags | _vet_candidates "$fam" "$out" "$caps" C)"
       printf '  [%d/%d] %s: %s new candidate(s). Tags page unavailable for %s; probed common sizes instead.\n' "$i" "$n" "$fam" "$k" "$fam"
       continue
     fi
     # A page that loads but lists only latest or builds simply has nothing new.
     tags="$(printf '%s\n' "$raw" | _filter_tags)"
     k=0
-    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out" "$caps" C)"
     printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
   done
   [ "$discover" = "yes" ] || return 0
@@ -686,29 +747,33 @@ collect_candidates() {
       printf '  [%d/%d] %s: tags page unavailable\n' "$i" "$n" "$fam"
       continue
     fi
+    caps="$(_family_caps "$fam")"
+    case " $caps " in *" embedding "*) printf '  [%d/%d] %s: embedding models, skipped\n' "$i" "$n" "$fam"; continue ;; esac
     tags="$(printf '%s\n' "$raw" | _filter_tags)"
     k=0
-    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out")"
+    [ -z "$tags" ] || k="$(printf '%s\n' "$tags" | _vet_candidates "$fam" "$out" "$caps" D)"
     printf '  [%d/%d] %s: %s new candidate(s)\n' "$i" "$n" "$fam" "$k"
   done
 }
 
-# Pending suggestions: --recommend and --sync-models print how many
-# "# REVIEW:" lines wait in the catalogue and which would fit the budget.
-# Before 3.8.0 a confirmed apply added them and nothing ever said so
-# (deepthought, LLM-016).
+# Pending suggestions: --recommend and --sync-models print how many tags
+# wait as "# REVIEW:" lines and which would fit this machine. Before 3.8.0
+# a confirmed apply added them and nothing ever said so (deepthought,
+# LLM-016).
 report_pending_suggestions() {
   local n fits
   [ -f "$CATALOG" ] || return 0
-  n="$(grep -c '^# REVIEW:' "$CATALOG" || true)"
+  n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
-  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" '
-    { s = $3; gsub(/[ \t]/, "", s); t = $2; gsub(/[ \t]/, "", t) }
-    s ~ /^[0-9]+(\.[0-9]+)?$/ && (s + 0) <= (budget + 0) { out = out (out == "" ? "" : ", ") t " (" s " GB)" }
+  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" '
+    { m = $1; t = $2; s = $3; gsub(/[ \t]/, "", m); gsub(/[ \t]/, "", t); gsub(/[ \t]/, "", s) }
+    t in seen { next }
+    s ~ /^[0-9]+(\.[0-9]+)?$/ && (s + 0) <= (budget + 0) && (m !~ /^[0-9]+$/ || (m + 0) <= (ram + 0)) {
+      seen[t] = 1; out = out (out == "" ? "" : ", ") t " (" s " GB)" }
     END { print out }' || true)"
   printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
   [ -z "$fits" ] || printf '  Would fit this machine: %s\n' "$fits"
-  printf '  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading "# REVIEW: " in %s.\n' "$CATALOG"
+  printf '  To adopt them: run %s --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in %s.\n' "$SCRIPT_NAME" "$CATALOG"
 }
 
 # ---------------------------------------------------------------------------
@@ -725,7 +790,7 @@ report_pending_suggestions() {
 #     proposal is not. apply_catalog_proposal stamps it on confirmation.
 # Never touches the live catalogue. Returns 0.
 # ---------------------------------------------------------------------------
-REVIEW_HEADER="# --- Suggested by --refresh-catalog: set every REVIEW field, then delete '# REVIEW: ' ---"
+REVIEW_HEADER="# --- Suggested by --refresh-catalog: delete '# REVIEW: ' to adopt a row, or run --refresh-catalog-apply --accept-new ---"
 PROPOSAL_BUILT="no"
 
 build_catalog_proposal() {
@@ -739,7 +804,7 @@ build_catalog_proposal() {
   fi
   log "Building a catalogue proposal (live file is not touched)"
   local tmp; tmp="$(mktemp)"
-  local live=0 dead=0 added=0 rawline ram tag size arch role ver notes trimtag status
+  local live=0 dead=0 added=0 accepted_rows=0 rawline ram tag size arch role ver notes trimtag status
   while IFS= read -r rawline || [ -n "$rawline" ]; do
     case "$rawline" in
       '#'*|'') printf '%s\n' "$rawline" >> "$tmp"; continue ;;
@@ -760,28 +825,51 @@ build_catalog_proposal() {
     esac
   done < "$CATALOG"
 
-  # Candidates are vetted (live, new, not an alias) as they are collected.
-  # Until 3.8.0 the caller passed "yes" but this compared with "discover",
-  # so --discover never ran on macOS.
-  local cands cand csize carch
+  # Candidates are vetted (live, new, not an alias) as they are collected,
+  # with every field filled in. Without --accept-new each row is a
+  # "# REVIEW:" comment. With it, rows from the catalogue's own families go
+  # live (and any pending "# REVIEW:" line for an accepted tag is removed);
+  # --discover finds and rows with an unknown SIZE stay comments. Until
+  # 3.8.0 the caller passed "yes" but this compared with "discover".
+  local cands src cmin ctag csize carch crole cver cnotes accepted="" acc_hdr filtered
   cands="$(mktemp)"
   collect_candidates "$cands" "$discover"
-  while IFS='|' read -r cand csize carch; do
-    [ -n "$cand" ] || continue
-    grep -qxF "$REVIEW_HEADER" "$tmp" || printf '%s\n' "$REVIEW_HEADER" >> "$tmp"
-    printf '# REVIEW: REVIEW|%s|%s|%s|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.\n' \
-      "$cand" "$csize" "$carch" >> "$tmp"
+  acc_hdr="# --- Added by --accept-new on $(date +%Y-%m-%d): generated rows, edit freely ---"
+  while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
+    [ -n "$ctag" ] || continue
+    if [ "$ACCEPT_NEW" = "yes" ] && [ "$src" = "C" ] && [ "$cmin" != "REVIEW" ] && [ "$csize" != "REVIEW" ]; then
+      accepted="${accepted}${ctag}"$'\n'
+      continue
+    fi
+    grep -q '^# --- Suggested by --refresh-catalog' "$tmp" || printf '%s\n' "$REVIEW_HEADER" >> "$tmp"
+    printf '# REVIEW: %s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
     added=$((added+1))
   done < "$cands"
+  if [ -n "$accepted" ]; then
+    # Drop every pending "# REVIEW:" line for an accepted tag, then append
+    # the accepted rows as live rows.
+    filtered="$(mktemp)"
+    awk -F'|' -v list="$accepted" 'BEGIN { n = split(list, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") acc[a[i]] = 1 }
+      index($0, "# REVIEW: ") == 1 && ($2 in acc) { next } { print }' "$tmp" > "$filtered"
+    mv "$filtered" "$tmp"
+    printf '%s\n' "$acc_hdr" >> "$tmp"
+    while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
+      [ -n "$ctag" ] || continue
+      printf '%s\n' "$accepted" | grep -qxF -- "$ctag" || continue
+      printf '%s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
+      accepted_rows=$((accepted_rows+1))
+    done < "$cands"
+  fi
   rm -f "$cands"
 
   mv "$tmp" "$proposed"
   PROPOSAL_BUILT="yes"
   printf '\n'
   ok "Wrote proposal: $proposed"
-  printf 'Summary: %d live, %d dead, %d new suggestion(s) added as "# REVIEW:" comments.\n' "$live" "$dead" "$added"
-  printf '\nSuggestions never become live rows on their own: set every REVIEW\n'
-  printf 'field and delete the leading "# REVIEW: " to adopt one.\n'
+  printf 'Summary: %d live, %d dead, %d new suggestion(s) added as "# REVIEW:" comments, %d new live row(s).\n' "$live" "$dead" "$added" "$accepted_rows"
+  printf '\nSuggestions arrive with every field filled in but stay comments: delete\n'
+  printf 'the leading "# REVIEW: " to adopt a row, or use --accept-new to add the\n'
+  printf 'new models of your own families as live rows.\n'
   printf '\nCompare against the live file:\n'
   printf '  diff "%s" "%s"\n' "$CATALOG" "$proposed"
   printf 'Apply it with --refresh-catalog-apply, or by hand:\n'
@@ -1181,6 +1269,10 @@ MODES
                     and --sync-models list the pending ones. Never touches
                     the live catalogue or its Last-Updated line. Add
                     --discover to also scan the ${DISCOVER_NEWEST} newest library families.
+                    Every field of a suggestion is filled in (MIN_RAM from
+                    its size, ARCH, ROLE from its capabilities, NOTES).
+                    Add --accept-new to add the new models of your own
+                    families as live rows instead.
     --refresh-catalog-apply
                     As --refresh-catalog, then replace the live catalogue
                     with the proposal after a backup and confirmation,
@@ -1204,6 +1296,12 @@ OPTIONS
     --no-model      Do not download any model. Useful for setting up the
                     services first and choosing a model later.
     --no-drawthings Skip the Draw Things installation.
+    --accept-new    Only with --refresh-catalog / --refresh-catalog-apply.
+                    New models from the families already in your catalogue
+                    become live rows (pending suggestions for them too), so
+                    they can be picked. Models found by --discover stay
+                    "# REVIEW:" suggestions. The apply still shows the diff
+                    and asks before changing anything.
     --discover      Only with --refresh-catalog / --refresh-catalog-apply.
                     Also scan the ${DISCOVER_NEWEST} newest families in the Ollama
                     library (can take a few minutes; progress shown). Fail-soft:
@@ -2066,6 +2164,7 @@ while [ $# -gt 0 ]; do
     --refresh-catalog)       MODE="refresh-catalog" ;;
     --refresh-catalog-apply) MODE="refresh-catalog-apply" ;;
     --discover)     DISCOVER="yes" ;;
+    --accept-new)   ACCEPT_NEW="yes" ;;
     --searxng-url)
       [ $# -ge 2 ] || error "--searxng-url needs a URL"
       CLI_SEARXNG_URL="${2%/}"
@@ -2090,6 +2189,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# --accept-new changes only what a refresh proposes.
+case "$MODE" in
+  refresh-catalog|refresh-catalog-apply) ;;
+  *) [ "$ACCEPT_NEW" != "yes" ] || error "--accept-new works only with --refresh-catalog or --refresh-catalog-apply" ;;
+esac
 
 case "$MODE" in
   status)    show_status ;;
