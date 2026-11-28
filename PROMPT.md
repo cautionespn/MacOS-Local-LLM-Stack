@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.7.0)
+# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.8.0)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -22,7 +22,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/MacOS-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 3.7.0 (2026-10-19), tag `3.7.0` |
+| Current version | 3.8.0 (2026-11-28), tag `3.8.0` |
 | Catalogue generation | 3.4.0 |
 | Verified on | deepthought, an M4 Pro with 64 GB (real install, sync, outdated-build check); CI on Ubuntu with simulated hardware; a conditional macOS-runner job |
 
@@ -118,7 +118,7 @@ Install Homebrew, `python@3.11` and a container runtime only as needed. Prefer p
 
 **Mode rules.**
 - **`--help`** is comprehensive: synopsis, every mode and option, components, file layout, ports, startup behaviour *and its limits*, the security note, requirements, post-install steps, exit status and examples.
-- **`--version`** prints `llmstack-macos.sh v3.6.3` and exits 0.
+- **`--version`** prints `llmstack-macos.sh v3.8.0` and exits 0.
 - **`--recommend` and `--status`** are read-only. `--recommend` ends by pointing at `--sync-models`, and notes a catalogue whose generation predates the built-in one.
 - **`--uninstall`** confirms **each artifact separately**:
   - Every prompt defaults to no, and bare Enter skips.
@@ -169,6 +169,8 @@ This mode brings installed models in line with the current picks. **The safety p
    If no role has a pick, warn "Nothing in the catalogue fits this machine, so there is nothing to sync." and exit 0, before any registry check.
 
    Otherwise check reachability once. If the registry is unreachable, print "(Registry unreachable: installed picks were not checked for newer builds.)" and carry on.
+
+   Then print the **pending suggestions** report (registry block), which also follows the "Nothing in the catalogue fits" warning.
 4. **Choose.** Go through the picks in order:
    - For each `not installed` pick: "Pull <tag> (about <size> GB) for: <roles>?"
    - For each `outdated` pick: "Update <tag> for: <roles>? Your build is older than the registry's (download up to <size> GB)."
@@ -235,11 +237,21 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
 - A live row is rewritten with `VERIFIED=yes`. MIN_RAM, ARCH, ROLE and NOTES are preserved verbatim; they are human judgment.
 - A dead row is commented out **in place**: `# DEAD (404 at registry, review/remove): <row with VERIFIED=no>`.
 - An unknown row passes through unchanged.
-- Candidates are found by probing `<family>:<size>` and `<family>:<size>-instruct` for each catalogue family. The sizes are 1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b. Only tags that are live and not already present count.
-- With `--discover`, the script also scrapes `https://ollama.com/library` for family names and keeps those whose `:latest` is live. The scrape is fragile HTML, so it is wholly optional and fail-soft.
-- Each candidate is appended **only as a comment**: `# REVIEW: REVIEW|<tag>|REVIEW|REVIEW|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, SIZE, ARCH, ROLE and NOTES.`
+- **Candidates come from the tags each family actually publishes.** The registry has no tag-list endpoint (`/v2/library/<name>/tags/list` returns 404; checked on deepthought, 2026-11-28, LLM-017), so the source is the family's tags page, `https://ollama.com/library/<family>/tags` (timeout 15 s). Collect every `href="/library/<family>:<tag>"` on it.
+  - The page is HTML, so it is fail-soft. For a catalogue family whose page can't be fetched or lists no tag at all, fall back to probing `<family>:<size>` and `<family>:<size>-instruct` for the sizes 1.5b 3b 4b 7b 8b 9b 11b 12b 14b 22b 27b 30b 32b 34b 70b 72b. A page that loads but whose tags are all removed by the filter below (only `latest`, say) simply has nothing new: no fallback.
+  - Print one progress line per family: `  [<i>/<n>] <family>: <k> new candidate(s)`. After a fallback the line continues `. Tags page unavailable for <family>; probed common sizes instead.`; a discovered family whose page can't be read prints `  [<i>/<n>] <family>: tags page unavailable`.
+- **One candidate per model, not one per build.** From a page's tags:
+  1. Drop `latest`.
+  2. Drop every tag with a build token. Split the tag on `-`; a build token matches, case-insensitively, `q[0-9].*`, `fp16`, `bf16`, `nvfp4`, `mxfp8`, `mlx.*`, `mtp.*` or `dflash.*`. So `27b-coding-mtp-q4_K_M`, `35b-a3b-mlx-bf16` and `125b-mlx` are dropped, and `26b-a4b-it-qat` and `35b-a3b-coding` are kept.
+  3. If nothing survives step 2, keep instead the tags whose only build token is a final `q4_K_M` (`qwen3.8-flash-next` publishes only builds such as `125b-a6b-q4_K_M`, 2026-11-28).
+  4. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
+- **`--discover`** also reads `https://ollama.com/library?sort=newest` (timeout 15 s) and takes the first `DISCOVER_NEWEST=60` distinct family names (`$Script:DiscoverNewest` on Windows) not already in the catalogue. Each is handled exactly like a catalogue family, except that a family whose tags page fails yields nothing (no size fallback: it would cost about 30 probes per family). A family does **not** need a `:latest` tag; requiring one hid `qwen3.8-flash-next` (LLM-016). The scrape is fragile HTML, so it is wholly optional and fail-soft: if the index can't be fetched, say "Could not fetch the library index; skipping discovery." and carry on.
+- Each candidate is appended **only as a comment**, with SIZE and ARCH filled in where they can be measured: `# REVIEW: REVIEW|<tag>|<size>|<arch>|REVIEW|yes|Confirmed in the registry. Set MIN_RAM, ROLE and NOTES; check SIZE and ARCH.`
+  - `<size>` is the sum of the `size` fields of the manifest's config and layers, in GB (10^9 bytes), rounded **up** to one decimal place (22,621,314,381 bytes → `22.7`). If it can't be read, `REVIEW`.
+  - `<arch>` is `moe` when a `-`-separated token of the tag matches `a<digits>b` (`35b-a3b`, `26b-a4b-it-qat`), otherwise `REVIEW`. Nothing infers `dense`.
+  - MIN_RAM_GB stays `REVIEW`, so a suggestion is never picked even if someone deletes the `# REVIEW: ` prefix without finishing it.
   - The first one is preceded by `# --- Suggested by --refresh-catalog: set every REVIEW field, then delete '# REVIEW: ' ---`. That header is never repeated.
-  - A candidate already present as a `# REVIEW:` line is not suggested again.
+  - A candidate already present as a `# REVIEW: REVIEW|<tag>|` line (old all-REVIEW form included) is not suggested again.
 - The proposal leaves `Last-Updated` alone.
 - Field trimming must not mangle apostrophes. In bash that means parameter expansion, never `xargs`.
 
@@ -247,6 +259,17 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
 - Builds a proposal **in this run**. A leftover `.proposed` file from an earlier run is never applied, notably when the registry is now unreachable.
 - Shows the diff and asks, defaulting to no.
 - On yes: backs up, replaces the live file, sets `Last-Updated` to today, and deletes the proposal.
+
+**Pending suggestions.** `--recommend` (after its picks) and `--sync-models` (after its picks in step 3, or after its "Nothing in the catalogue fits" warning) count the `# REVIEW:` lines in the live catalogue. When there are any, they print:
+
+```
+<n> suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
+  Would fit this machine: <tag> (<size> GB), <tag> (<size> GB)
+  To adopt one: set MIN_RAM, ARCH, ROLE and NOTES, then delete the leading "# REVIEW: " in <catalogue path>.
+```
+
+- "Would fit" lists suggestions whose SIZE is numeric and within the budget, in catalogue order; the line is omitted when none fits.
+- Nothing is printed when there are no `# REVIEW:` lines. This is the only place these suggestions surface; before it, a confirmed apply added them and nothing said so (deepthought, 2026-11-28, LLM-016).
 
 **`--update`** runs `--check-models` after updating.
 <!-- /SHARED:registry -->
@@ -330,7 +353,7 @@ The summary says Homebrew, `python@3.11` and `mas` were left in place.
 - **Unrecognised Apple chips:** use the newest known generation's figure for their tier: Ultra 1200, Max 460, Pro 307, Base 153.
 - **Non-Apple hosts (CI):** no bandwidth, so no dense cap; sized by memory alone.
 
-`--recommend` prints the chip, tier, memory, bandwidth, a one-line note for the tier, the dense cap, free disk, the picks and the catalogue age. The low-disk warning (free space under the model plus 10 GB) appears only in the install, not in `--recommend`.
+`--recommend` prints the chip, tier, memory, bandwidth, a one-line note for the tier, the dense cap, free disk, the picks, the pending-suggestions report (registry block) and the catalogue age. The low-disk warning (free space under the model plus 10 GB) appears only in the install, not in `--recommend`.
 
 <!-- SHARED:catalogue -->
 ### Model catalogue (shared contract, generation 3.4.0)
@@ -583,12 +606,14 @@ The README must cover:
   - a failed update blocks removals
   - an unreachable registry marks picks `unchecked`
   - a disk shortfall stops before any pull
-- **Refresh** (stub registry):
+- **Refresh** (stub registry and stub ollama.com pages):
   - order is kept and dead rows are commented in place
-  - suggestions appear only as `# REVIEW:` and are never duplicated
+  - suggestions appear only as `# REVIEW:` and are never duplicated, the old all-REVIEW form included
   - the proposal leaves the date alone
   - apply stamps the date only on yes
   - a leftover proposal is never applied when offline
+  - **3.8.0:** candidates come from the tags page: `35b-a3b`-style and `122b` tags are found; `latest` and build tags (`-q4_K_M`, `-bf16`, `-mlx`, `-mtp-…`, `-nvfp4`) are not; a family with only builds yields its `-q4_K_M` tag; an alias of a catalogue tag (same manifest) is skipped; SIZE is the manifest total rounded up (`22.7`) and ARCH is `moe` for `-a<N>b` and `REVIEW` otherwise; a failed tags page falls back to the size probes and says so; `--discover` reads `library?sort=newest`, takes a family with no `:latest`, and stops at `DISCOVER_NEWEST`; a second refresh skips the alias of a pending suggestion; a page listing only `latest` gives no candidate and no fallback
+  - **3.8.0:** `--recommend` and `--sync-models` print the pending-suggestions report with the "Would fit" line limited to the budget, and print nothing when there are no `# REVIEW:` lines
 - **Live tag guard.** Before blackholing the registry, fetch every shipped tag's manifest. A 404 fails the job; anything else warns.
 - **Offline safety.** Blackhole `registry.ollama.ai` and `ollama.com` in `/etc/hosts`. Then `--check-models`, `--refresh-catalog` (with and without `--discover`) and `--refresh-catalog-apply` must each exit 0, write no proposal, and leave the catalogue byte-identical.
 
@@ -654,6 +679,7 @@ The `--recommend` notes per tier:
 
 | Version | Change |
 |---|---|
+| 3.8.0 | `--refresh-catalog` reads each family's real tags from its ollama.com tags page (one candidate per model, aliases skipped, SIZE and ARCH filled in); `--discover` scans the newest 60 families and no longer needs `:latest`; `--recommend` and `--sync-models` report pending `# REVIEW:` suggestions (deepthought, LLM-016) |
 | 3.7.0 | `--sync-models` resumes a cut-off pull by itself while Ollama's saved progress grows; it stops after 3 attempts in a row with none, or after 10 when progress can't be read (MBP5800, Zscaler) |
 | 3.6.3 | `--sync-models` says why each pull failed: it probes the manifest, so a dropped download on a live tag is no longer blamed on the tag (MBP5800, Zscaler) |
 | 3.6.2 | The install loads the config before applying options, so re-runs keep settings (backlog 4a); `--searxng-port` returns to local mode; plan shows the web-search and Open WebUI settings; `LLMSTACK_PLAN_ONLY` test hook; `actions/checkout@v5`; `PROMPT.md` exported from this spec |
