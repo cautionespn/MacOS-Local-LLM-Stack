@@ -100,7 +100,8 @@ Finally, turn on web search: **Admin → Settings → Web Search**, set *Enable*
 | `--check-models` | Validate every catalogue tag against the Ollama registry and fix the VERIFIED column in place. |
 | `--refresh-catalog` | Write `models.catalog.proposed`: tags revalidated in place, plus the other models your families publish as `# REVIEW:` suggestions. Never touches the live file. Add `--discover` to also scan the 60 newest library families. |
 | `--refresh-catalog-apply` | As above, then replace the live catalogue after a backup and confirmation, setting `Last-Updated` to today. Accepts `--discover` and `--accept-new`. |
-| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks first. |
+| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks first, then prints which picks changed. |
+| `--adopt-fitting` | Adopt every waiting suggestion that could be picked on this Mac (the "Would fit" list) in one step. Lists them, shows the diff, asks once, then prints which picks changed. |
 | `--version` | Print the script version and exit. |
 | `--help` | Full documentation. |
 
@@ -345,8 +346,15 @@ which of them would fit this machine:
 2 suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
   Would fit this machine: qwen3.6:27b (17.8 GB), qwen4:35b-a3b (37.0 GB)
   To adopt one: run llmstack-macos.sh --adopt <tag>, or delete the leading "# REVIEW: " from its rows in /Users/you/.config/llmstack/models.catalog.
+  To adopt every one that would fit: run llmstack-macos.sh --adopt-fitting.
   1 of them are from families already in your catalogue: llmstack-macos.sh --refresh-catalog-apply --accept-new adopts those.
 ```
+
+`--adopt-fitting` adopts that whole "Would fit" list at once. Each role picks
+the largest model that fits, so an unfamiliar model can take a pick from a
+curated one; after you confirm, both adopt modes print each role's pick
+before and after (`daily: qwen3.6:35b-a3b -> qwen4:35b-a3b`), so a change
+is never silent.
 
 "Would fit" applies the same checks as a pick, including the dense-model
 speed cap, so anything listed there could be picked once adopted.
@@ -876,6 +884,13 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.11.0
+
+- **`--adopt-fitting`** adopts every waiting suggestion that could be picked on this Mac in one step: it lists them (size, architecture, roles), shows the diff and asks once. Tags `--adopt` would refuse are left as they are.
+- **Both adopt modes print which picks changed**, role by role, and say whether to run `--sync-models`.
+- The waiting-suggestions message mentions `--adopt-fitting`, and its "Would fit" list leaves out cloud tags and builds, which can't be adopted.
+- **Verified:** stub-tested in CI on simulated hardware (an M4 Pro with 64 GB): exactly the fitting, adoptable tags are taken; a dense model over the speed cap, an unsized, cloud, oversized or already-live tag is left alone; the pick changes, `(none) ->` and `(unchanged)` lines; nothing to adopt; no pick changed. The new checks were mutation-tested. **Not verified:** on a real Mac with this version.
 
 ### v3.10.0
 

@@ -65,7 +65,7 @@ jobs:
       - name: '--help mentions all modes'
         run: |
           output=$(./llmstack-macos.sh --help)
-          for mode in --install --update --status --recommend --sync-models --uninstall --version --help; do
+          for mode in --install --update --status --recommend --sync-models --uninstall --version --help --adopt --adopt-fitting; do
             echo "$output" | grep -q -- "$mode" \
               || { echo "FAIL: --help does not mention $mode"; exit 1; }
           done
@@ -1203,7 +1203,7 @@ jobs:
             "# REVIEW: 16|gemma4:12b-it-qat|7.2|dense|daily|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" \
             "# REVIEW: 8|kev:4b-q4_K_M|2.8|dense|daily|yes|$g" > "$c"
           cp "$c" "$RUNNER_TEMP/adopt.before"
-          run() { RC=0; out="$(printf '%s\n' "$1" | HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh "${@:2}" 2>&1)" || RC=$?; echo "$out"; }
+          run() { RC=0; out="$(printf '%s\n' "$1" | HOME="$h" PATH="$RUNNER_TEMP/fakebin:$RUNNER_TEMP/fakecurl:$PATH" FAKE_CHIP='Apple M4 Pro' FAKE_NCPU=12 FAKE_RAM_GB=64 FAKE_DISK_GB=500 ./llmstack-macos.sh "${@:2}" 2>&1)" || RC=$?; echo "$out"; }
           same() { cmp -s "$c" "$RUNNER_TEMP/adopt.before" || { echo "::error::[adopt] catalogue changed: $1"; diff "$RUNNER_TEMP/adopt.before" "$c"; exit 1; }; }
           refused() { run y --adopt "$1"; [ "$RC" -eq 1 ] || { echo "::error::[adopt] $1 exit $RC"; exit 1; }
                       echo "$out" | grep -qF "  $1: $2" || { echo "::error::[adopt] $1 not refused with: $2"; exit 1; }; same "$1"; echo "ok   refused $1: $2"; }
@@ -1225,7 +1225,11 @@ jobs:
           if grep -qE '^# REVIEW: [^|]*\|(qwen4:35b-a3b|flint:40b-a2b)\|' "$c"; then echo "::error::[adopt] adopted REVIEW lines kept"; exit 1; fi
           grep -q '^# REVIEW: 4|kimi-k3:cloud|' "$c" || { echo "::error::[adopt] another suggestion was lost"; exit 1; }
           grep -qx "# Last-Updated: $d" "$c" || { echo "::error::[adopt] date not set"; exit 1; }
-          echo "$out" | grep -q 'Run llmstack-macos.sh --recommend to see the picks, then --sync-models to pull\.' || { echo "::error::[adopt] next step"; exit 1; }
+          # 3.11.0: the picks that changed are printed.
+          echo "$out" | grep -q '^Picks on this machine:' || { echo "::error::[adopt] no pick changes"; exit 1; }
+          echo "$out" | grep -qE '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$' || { echo "::error::[adopt] daily change not shown"; exit 1; }
+          echo "$out" | grep -qE '^  light: +granite4\.2:3b \(unchanged\)$' || { echo "::error::[adopt] unchanged role not shown"; exit 1; }
+          echo "$out" | grep -q 'Run llmstack-macos.sh --sync-models to pull the new picks\.' || { echo "::error::[adopt] next step"; exit 1; }
           ls "$c".backup-* >/dev/null || { echo "::error::[adopt] no backup"; exit 1; }
           label="adopted model is picked"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$c")"
           expect 'daily: +qwen4:35b-a3b$'; expect 'vision: +qwen4:35b-a3b$'
@@ -1281,6 +1285,42 @@ jobs:
           if grep -q 'qwen3\.6:27b-instruct' "$c.proposed"; then echo "::error::[keys] the other build's REVIEW line survived"; exit 1; fi
           echo "ok   review cases"
 
+      - name: '--adopt-fitting 3.11.0: adopts exactly what fits and --adopt would take; prints pick changes'
+        run: |
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          g='Auto-added 2026-12-14 by --refresh-catalog (arch from tag; tools). Edit freely.'
+          printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '4|granite4.2:3b|2.2|dense|light|yes|light' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' \
+            "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g" \
+            "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g" '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x' \
+            "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g" "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g" \
+            "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" > "$c"
+          cp "$c" "$RUNNER_TEMP/fit.before"
+          run() { RC=0; out="$(printf '%s\n' "$1" | HOME="$h" PATH="$RUNNER_TEMP/fakebin:$PATH" FAKE_CHIP='Apple M4 Pro' FAKE_NCPU=12 FAKE_RAM_GB=64 FAKE_DISK_GB=500 ./llmstack-macos.sh "${@:2}" 2>&1)" || RC=$?; echo "$out"; }
+          has() { echo "$out" | grep -qE -- "$1" || { echo "::error::[fitting] expected /$1/"; exit 1; }; echo "ok   /$1/"; }
+          run n --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[fitting] no: exit $RC"; exit 1; }
+          has '^These 2 model\(s\) fit this machine:$'
+          has '^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)$'; has '^  small:8b-a1b \(5\.0 GB, moe, coding\)$'
+          if echo "$out" | grep -qE 'bigdense|unfilled|kimi|huge|^  qwen3\.6:35b-a3b \('; then echo "::error::[fitting] listed a tag that does not fit or would be refused"; exit 1; fi
+          cmp -s "$c" "$RUNNER_TEMP/fit.before" || { echo "::error::[fitting] changed on no"; exit 1; }
+          run y --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[fitting] yes: exit $RC"; exit 1; }
+          cat -n "$c"; d="$(date +%Y-%m-%d)"
+          grep -qx "# --- Adopted by --adopt-fitting on $d ---" "$c" || { echo "::error::[fitting] header"; exit 1; }
+          for r in daily vision reasoning; do grep -qxF "48|qwen4:35b-a3b|37.0|moe|$r|yes|$g" "$c" || { echo "::error::[fitting] qwen4 $r"; exit 1; }; done
+          grep -qxF "8|small:8b-a1b|5.0|moe|coding|yes|$g" "$c" || { echo "::error::[fitting] small"; exit 1; }
+          for t in bigdense:27b unfilled:9b kimi-k3:cloud huge:200b-a10b; do grep -q "^# REVIEW: [^|]*|$t|" "$c" || { echo "::error::[fitting] $t should still be pending"; exit 1; }; done
+          has '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$'; has '^  coding: +\(none\) -> small:8b-a1b$'; has '^  light: +granite4\.2:3b \(unchanged\)$'
+          has 'Run llmstack-macos\.sh --sync-models to pull the new picks\.'
+          cp "$c" "$RUNNER_TEMP/fit.after"
+          # The report's "Would fit" leaves out what --adopt refuses (kimi-k3:cloud is still pending and within budget).
+          run n --recommend; if echo "$out" | grep 'Would fit this machine' | grep -q 'kimi'; then echo "::error::[fitting] Would fit lists a hosted tag"; exit 1; fi
+          run y --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[fitting] nothing left: exit $RC"; exit 1; }
+          has '^No pending suggestion fits this machine; nothing to adopt\.$'
+          cmp -s "$c" "$RUNNER_TEMP/fit.after" || { echo "::error::[fitting] changed with nothing to adopt"; exit 1; }
+          # --adopt of a model that changes no pick says so.
+          printf '%s\n' "# REVIEW: 16|tiny:3b|2.0|dense|light|yes|$g" >> "$c"
+          run y --adopt tiny:3b; has '^No pick changed\.$'
+          echo "ok   --adopt-fitting"
+
       - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'
         run: |
           . "$RUNNER_TEMP/simulate.sh"
@@ -1303,12 +1343,13 @@ jobs:
           expect '^  To adopt one: run llmstack-macos\.sh --adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.$'
           expect '^  3 of them are from families already in your catalogue: llmstack-macos\.sh --refresh-catalog-apply --accept-new adopts those\.$'
           reject 'To adopt them: run .*--accept-new'
+          expect '^  To adopt every one that would fit: run llmstack-macos\.sh --adopt-fitting\.$'
           # Independent review: only lines --adopt would take (every field filled) can "fit".
           reject 'unfilled:9b'
           label="recommend no dense cap"; out="$(simulate 'Intel Xeon' 12 64 '' "$cat")"
           expect 'Would fit this machine: .*bigdense:27b \(29\.6 GB\)'
           label="recommend small machine"; out="$(simulate 'Apple M1' 8 8 '' "$cat")"
-          expect '^7 suggested model'; reject 'Would fit this machine'
+          expect '^7 suggested model'; reject 'Would fit this machine'; reject 'adopt-fitting'
           label="sync pending"; export FAKE_LIVE="llama3.3:70b"
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
