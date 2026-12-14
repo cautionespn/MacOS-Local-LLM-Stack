@@ -2217,8 +2217,10 @@ _registry_build_ids() {
   f="$(mktemp)"
   if curl -s -f --max-time 15 -H "Accept: ${REGISTRY_LIST_ACCEPT}" \
        "${REGISTRY_BASE}/${t%%:*}/manifests/${t##*:}" -o "$f" 2>/dev/null && [ -s "$f" ]; then
-    if grep 'vnd\.ollama\.manifest\.list' "$f" >/dev/null; then
-      grep -oE 'sha256:[0-9a-f]{64}' "$f" | cut -c8-19 | sort -u | tr '\n' ' '
+    # A list: a "manifests" array and the list media type (a list holds no
+    # other digests). An empty list gives no IDs, so the pick is unchecked.
+    if grep '"manifests"' "$f" >/dev/null && grep 'vnd\.ollama\.manifest\.list' "$f" >/dev/null; then
+      { grep -oE 'sha256:[0-9a-f]{64}' "$f" || true; } | cut -c8-19 | sort -u | tr '\n' ' '
     else
       _sha256 "$f" | cut -c1-12
     fi

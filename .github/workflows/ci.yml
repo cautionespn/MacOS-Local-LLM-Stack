@@ -445,7 +445,10 @@ jobs:
             case "$hdr" in *manifest.list*)
               case " ${FAKE_LISTS:-} " in *" $tag "*)
                 g="$(printf 'manifest:%s:v1' "$tag" | sha256sum | cut -c1-64)"; x="$(printf 'manifest:%s:mlx' "$tag" | sha256sum | cut -c1-64)"
-                printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"digest":"sha256:%s","runner":"llamacpp"},{"digest":"sha256:%s","runner":"mlx"}]}' "$g" "$x" > "$out"; exit 0 ;;
+                printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:%s","runner":"llamacpp","format":"gguf"},{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","digest":"sha256:%s","runner":"mlx","format":"safetensors"}]}' "$g" "$x" > "$out"; exit 0 ;;
+              esac
+              case " ${FAKE_EMPTY_LISTS:-} " in *" $tag "*)
+                printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[]}' > "$out"; exit 0 ;;
               esac ;;
             esac
             printf 'manifest:%s:v1' "$tag" > "$out"; exit 0
@@ -812,6 +815,11 @@ jobs:
           sync 'Apple M4 Pro' 12 64 'n n n n'
           [ "$SYNC_RC" -eq 0 ] || { echo "FAIL: exit $SYNC_RC"; exit 1; }
           expect 'qwen3\.6:35b-a3b .* outdated'; expect 'Update qwen3\.6:35b-a3b'; expect 'qwen3\.8:27b .* outdated'
+          label="sync manifest list, no entries"
+          export FAKE_OLLAMA_MODELS="qwen3.6:35b-a3b" FAKE_LISTS="" FAKE_STALE="" FAKE_MLX="" FAKE_EMPTY_LISTS="qwen3.6:35b-a3b"
+          sync 'Apple M4 Pro' 12 64 'n n n n'
+          [ "$SYNC_RC" -eq 0 ] || { echo "FAIL: exit $SYNC_RC"; exit 1; }
+          expect 'qwen3\.6:35b-a3b .* unchecked'; reject 'Update qwen3\.6'
 
       - name: 'Sync: a failed update blocks every removal'
         run: |
