@@ -100,6 +100,7 @@ Finally, turn on web search: **Admin → Settings → Web Search**, set *Enable*
 | `--check-models` | Validate every catalogue tag against the Ollama registry and fix the VERIFIED column in place. |
 | `--refresh-catalog` | Write `models.catalog.proposed`: tags revalidated in place, plus the other models your families publish as `# REVIEW:` suggestions. Never touches the live file. Add `--discover` to also scan the 60 newest library families. |
 | `--refresh-catalog-apply` | As above, then replace the live catalogue after a backup and confirmation, setting `Last-Updated` to today. Accepts `--discover` and `--accept-new`. |
+| `--adopt TAG` | Make waiting suggestions live so they can be picked, by name (repeat it, or separate tags with commas). The way to adopt a model found by `--discover`. Shows the diff and asks first. |
 | `--version` | Print the script version and exit. |
 | `--help` | Full documentation. |
 
@@ -121,7 +122,8 @@ Every mode is safe to re-run. The installer checks state before acting and never
 --accept-new           With --refresh-catalog / --refresh-catalog-apply only:
                        add the new models of the families already in your
                        catalogue as live rows, so they can be picked.
-                       Models found by --discover stay suggestions.
+                       Models found by --discover stay suggestions;
+                       adopt those with --adopt TAG.
 --discover             With --refresh-catalog / --refresh-catalog-apply only:
                        also scan the 60 newest families in the Ollama library
                        (can take a few minutes; progress shown). Fail-soft — a
@@ -281,7 +283,8 @@ all built on the Ollama registry manifest endpoint (a live tag returns HTTP
 |---|---|
 | `--check-models` | Probes every catalogue tag. Corrects the VERIFIED column in place (`200` → `yes`, `404` → `no`) after backing up the file. Flags dead tags. |
 | `--refresh-catalog` | Writes `models.catalog.proposed` alongside the live file — never touching the live one. Walks the file in order, re-validating each row where it stands and commenting out dead ones in place, then suggests the other models your existing families publish as `# REVIEW:` comments. Review it, then `mv` it into place if you approve. |
-| `--refresh-catalog-apply` | Same, but replaces the live catalogue with the proposal after a backup and a confirmation prompt, and sets `Last-Updated` to today — confirming the diff is your review. |
+| `--refresh-catalog-apply` | Same, but replaces the live catalogue with the proposal after a backup and a confirmation prompt, and sets `Last-Updated` to today — confirming the diff is your review. When nothing would change, it says so and only offers to mark the catalogue as reviewed today. |
+| `--adopt TAG` | Turns the named suggestions' `# REVIEW:` lines into live rows, after showing the diff and asking. If any tag is unknown, already live, unsized, a cloud tag or a build, it changes nothing and exits 1. |
 
 `--update` runs `--check-models` automatically, so a routine update also
 corrects the VERIFIED column and warns you about retired tags.
@@ -289,9 +292,12 @@ corrects the VERIFIED column and warns you about retired tags.
 **Where suggestions come from.** The Ollama registry can't list a family's
 tags, so `--refresh-catalog` reads each family's tags page on ollama.com
 (for example `ollama.com/library/qwen3.6/tags`) and keeps one tag per model:
-`latest` and builds such as `-q4_K_M`, `-bf16`, `-mlx` or `-nvfp4` are left
-out, and a tag that serves the same model as one you already have (the
-same manifest, such as `qwen3.6:35b` and `qwen3.6:35b-a3b`) is skipped. If a
+`latest`, cloud tags (`:cloud`, `-cloud`: they run on ollama.com, not on
+your Mac) and builds such as `-q4_K_M`, `-int8`, `-iq4_NL`, `-it-qat`,
+`-bf16`, `-mlx` or `-nvfp4` are left out. A tag that serves the same model
+as one you already have (the same manifest, such as `qwen3.6:35b` and
+`qwen3.6:35b-a3b`) is skipped, and so is another build of it
+(`gemma4:26b-a4b` beside `gemma4:26b-a4b-it-qat`). If a
 family's page can't be read, that family falls back to probing common sizes
 (`8b`, `27b`, `70b` and so on), and the run says so.
 
@@ -321,8 +327,9 @@ the script fills in every field itself:
   which is the stricter choice for the speed check.
 - **ROLE**: from the capabilities on the family's ollama.com page: a
   `daily` row, plus `vision` and `reasoning` rows when the family lists
-  vision and thinking. Coder models (`coder`, `codestral`, `devstral`) get
-  a `coding` row only, and embedding models are never suggested.
+  vision and thinking. Coding models (`coder`, `coding`, `devstral`, or a
+  name part starting with `code`) get a `coding` row only, and embedding
+  models are never suggested.
 - **NOTES**: when and why the row was added.
 
 By default each row arrives as a comment, one per role:
@@ -336,9 +343,13 @@ which of them would fit this machine:
 
 ```
 2 suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
-  Would fit this machine: qwen3.6:27b (17.8 GB)
-  To adopt them: run llmstack-macos.sh --refresh-catalog-apply --accept-new, or delete the leading "# REVIEW: " from a row in /Users/you/.config/llmstack/models.catalog.
+  Would fit this machine: qwen3.6:27b (17.8 GB), qwen4:35b-a3b (37.0 GB)
+  To adopt one: run llmstack-macos.sh --adopt <tag>, or delete the leading "# REVIEW: " from its rows in /Users/you/.config/llmstack/models.catalog.
+  1 of them are from families already in your catalogue: llmstack-macos.sh --refresh-catalog-apply --accept-new adopts those.
 ```
+
+"Would fit" applies the same checks as a pick, including the dense-model
+speed cap, so anything listed there could be picked once adopted.
 
 **Accepting new models in one step.** `--refresh-catalog-apply --accept-new`
 adds the new models of the families already in your catalogue as live
@@ -351,8 +362,19 @@ incomplete). You still
 see the diff and confirm once. Because each role picks the largest model
 that fits, an accepted model can become your pick, which is the point.
 Models from families found by `--discover` are never accepted this way:
-they stay suggestions until you delete their `# REVIEW: ` yourself, so an
+they stay suggestions until you name them with `--adopt <tag>`, so an
 unfamiliar family can't become a pick unseen.
+
+**Rows the script added are re-checked.** Every refresh applies the current
+rules again to the rows it generated earlier (their NOTES still read
+`Auto-added ... Edit freely.`) and to waiting suggestions. A generated row
+that is now a cloud tag, a build, another build of a model you have, or a
+coding model in a non-coding role is commented out where it stands as
+`# REJECTED (<reason>): <row>`; a suggestion like that is dropped. A model
+the rules still allow comes back correctly in the same run. Rows whose
+NOTES you have edited are never touched. Version 3.9.0's `--accept-new`
+had made live rows of builds such as `qwen3.5:35b-a3b-int8`, which then
+outranked `qwen3.6:35b-a3b` on size alone; the next refresh removes them.
 
 A suggestion already in your file is not repeated on the next refresh. The
 script never picks a live row whose `MIN_RAM` or `SIZE` isn't a number, so
@@ -854,6 +876,15 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.10.0
+
+- **Builds, cloud tags and duplicates no longer become picks.** `--refresh-catalog` now leaves out cloud tags and more quantization builds (`-int8`, `-int4`, `-iq4_NL`, `-it-qat`, `-f16`, `-fp8`), and skips another build of a model you already have (`gemma4:26b-a4b` beside `gemma4:26b-a4b-it-qat`). On a 64 GB M4 Pro, 3.9.0's `--accept-new` had added `qwen3.5:35b-a3b-int8` (37.8 GB), which then took the daily, reasoning and vision picks from `qwen3.6:35b-a3b` on size alone.
+- **Earlier mistakes are cleaned up.** Every refresh re-checks the rows the script generated and the waiting suggestions against these rules, and comments out the ones that fail as `# REJECTED (<reason>)`, in the diff you confirm. Rows you have edited are left alone.
+- **Coding models get the coding role.** Names with `coding` or a part starting with `code` now count (`qwen3.6:27b-coding`, `north-mini-code`); before, they got daily, vision and reasoning rows.
+- **`--adopt <tag>`** makes waiting suggestions live by name. It is the way to adopt a model found by `--discover`, which `--accept-new` never does. The waiting-suggestions message now says so; it used to send you to `--accept-new`, which changed nothing for those models. Its "Would fit" list also applies the dense-model speed cap, like a pick.
+- **An apply with nothing to change** says so and only offers to mark the catalogue as reviewed, instead of asking to replace the file with an identical copy and stamping the date.
+- **Verified:** stub-tested in CI: the wider build filter, cloud tags, model keys, the coding rule, re-vetting (rejections with their reasons, edited rows spared, a builds-only family's `q4_K_M` tag kept, a wrongly-roled coding model re-added as one coding row, a second refresh changing nothing), the empty-diff apply, `--adopt` (all-or-nothing refusals, the new rows picked), and the report's dense cap and hint. Each new check was mutation-tested. The re-vetting rules were also dry-run against a copy of a real 3.9.0 catalogue (34 generated rows rejected, 68 suggestion lines dropped). **Not verified:** a refresh against the live ollama.com and registry on a Mac with this version.
 
 ### v3.9.0
 
