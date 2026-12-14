@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.10.0
+# llmstack-macos.sh  v3.11.0
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="3.10.0"
+SCRIPT_VERSION="3.11.0"
 CATALOG_DATE="2026-09-30"
 # The script version in which the built-in catalogue rows last changed.
 # Written into every built-in catalogue; --sync-models offers to replace a
@@ -840,6 +840,27 @@ collect_candidates() {
   done
 }
 
+# Distinct pending tags with a line that passes a pick's gates on this
+# machine and that --adopt would accept, in catalogue order, as
+# "<tag><TAB><size><TAB><arch>". Feeds the report's "Would fit" and
+# --adopt-fitting, so both always name the same tags.
+_fitting_pending() {
+  local t sz ar
+  sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" "${_AWK_RULES}"'
+    { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
+    t in seen || _hosted(t) || _isbuild(t) { next }
+    # Only lines --adopt would take (every field filled) can "fit".
+    s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
+      && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
+      && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
+      seen[t] = 1; print t "\t" s "\t" a }' | while IFS=$'\t' read -r t sz ar; do
+    # Leave out anything --adopt would refuse (live, unfilled line), so
+    # "Would fit" and --adopt-fitting name the same tags (independent
+    # review, 2026-12-14).
+    [ -n "$(_adopt_refusal "$t")" ] || printf '%s\t%s\t%s\n' "$t" "$sz" "$ar"
+  done || true
+}
+
 # Pending suggestions: --recommend and --sync-models print how many tags
 # wait as "# REVIEW:" lines and which would fit this machine. Before 3.8.0
 # a confirmed apply added them and nothing ever said so (deepthought,
@@ -855,15 +876,7 @@ report_pending_suggestions() {
   [ -f "$CATALOG" ] || return 0
   n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
-  fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" '
-    { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
-    t in seen { next }
-    # Only lines --adopt would take (every field filled) can "fit".
-    s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
-      && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
-      && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
-      seen[t] = 1; out = out (out == "" ? "" : ", ") t " (" s " GB)" }
-    END { print out }' || true)"
+  fits="$(_fitting_pending | awk -F'\t' '{ out = out (out == "" ? "" : ", ") $1 " (" $2 " GB)" } END { print out }' || true)"
   # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
   fams="$(catalog_families | tr '\n' ' ')"
   own="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v fams="$fams" '
@@ -873,6 +886,7 @@ report_pending_suggestions() {
   printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
   [ -z "$fits" ] || printf '  Would fit this machine: %s\n' "$fits"
   printf '  To adopt one: run %s --adopt <tag>, or delete the leading "# REVIEW: " from its rows in %s.\n' "$SCRIPT_NAME" "$CATALOG"
+  [ -z "$fits" ] || printf '  To adopt every one that would fit: run %s --adopt-fitting.\n' "$SCRIPT_NAME"
   if [ "${own:-0}" -gt 0 ]; then
     printf '  %s of them are from families already in your catalogue: %s --refresh-catalog-apply --accept-new adopts those.\n' "$own" "$SCRIPT_NAME"
   fi
@@ -1103,25 +1117,82 @@ apply_catalog_proposal() {
 # nothing, so a typo can't half-apply a list. No network: the suggestion
 # was vetted when it was made.
 # ---------------------------------------------------------------------------
+# Why --adopt refuses tag $1, or nothing when it would take it.
+_adopt_refusal() {
+  local t="$1" why=""
+  if catalog_tags | grep -xF -- "$t" >/dev/null; then why="already in the catalogue"
+  elif ! _is_suggested "$t"; then why="not a pending suggestion"
+  else
+    why="$(_tag_refusal "$t")"
+    if [ -z "$why" ] && awk -F'|' -v t="$t" "${_AWK_RULES}"'
+        index($0, "# REVIEW: ") == 1 && _trimf($2) == t {
+          sub(/^# REVIEW: /, ""); if (_trimf($1) == "REVIEW" || _trimf($3) == "REVIEW" || _trimf($4) == "REVIEW" || _trimf($5) == "REVIEW") f = 1 }
+        END { exit !f }' "$CATALOG"; then
+      why="has unfilled fields; run --refresh-catalog first, or edit the row by hand"
+    fi
+  fi
+  printf '%s' "$why"
+}
+
+# Each role's pick on this machine, "<role> <tag>" per line, "(none)" for a
+# role with no pick. detect_system must have run.
+_picks_now() {
+  local role line
+  for role in daily reasoning coding vision light; do
+    line="$(best_for_role "$role")"
+    if [ -n "$line" ]; then printf '%s %s\n' "$role" "$(field "$line" 2)"; else printf '%s (none)\n' "$role"; fi
+  done
+}
+
+# Make the pending rows of tags $1 (space-separated, $2 of them) live under
+# the header for mode $3, after a diff and a yes; then print which picks
+# changed (Chris, 2026-12-14: adopting by size alone can replace a curated
+# pick, so that is never silent).
+_adopt_write() {
+  local tags="$1" n="$2" mode="$3" new before after role old cur changed=0
+  new="$(mktemp)"
+  # Drop the tags' "# REVIEW:" lines and append them, unchanged and in file
+  # order, as live rows. NOTES stay generated, so later refreshes re-vet
+  # them like any other generated row.
+  awk -F'|' -v list="$tags" -v hdr="# --- Adopted by ${mode} on $(date +%Y-%m-%d) ---" "${_AWK_RULES}"'
+    BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    index($0, "# REVIEW: ") == 1 && (_trimf($2) in want) { r = $0; sub(/^# REVIEW: /, "", r); rows[++k] = r; next }
+    { print }
+    END { print hdr; for (i = 1; i <= k; i++) print rows[i] }' "$CATALOG" > "$new"
+  printf '\n'
+  diff "$CATALOG" "$new" || true
+  if confirm "Adopt ${n} model(s) into the live catalogue?"; then
+    before="$(_picks_now)"
+    cp "$CATALOG" "${CATALOG}.backup-$(date +%Y%m%d-%H%M%S)"
+    _stamp_last_updated "$new" > "$CATALOG"
+    rm -f "$new"
+    ok "Adopted ${n} model(s); Last-Updated set to today. Backup kept alongside it."
+    after="$(_picks_now)"
+    printf '\nPicks on this machine:\n'
+    while read -r role cur; do
+      old="$(printf '%s\n' "$before" | awk -v r="$role" '$1 == r { print $2 }')"
+      if [ "$old" = "$cur" ]; then printf '  %-10s %s (unchanged)\n' "${role}:" "$cur"
+      else printf '  %-10s %s -> %s\n' "${role}:" "$old" "$cur"; changed=1; fi
+    done <<EOF_PICKS
+$after
+EOF_PICKS
+    if [ "$changed" -eq 1 ]; then printf 'Run %s --sync-models to pull the new picks.\n' "$SCRIPT_NAME"
+    else printf 'No pick changed.\n'; fi
+  else
+    rm -f "$new"
+    log "Left the live catalogue unchanged."
+  fi
+}
+
 ADOPT_TAGS=""
 adopt_suggestions() {
+  detect_system
   ensure_catalog
-  local t seen="" tags="" refused="" why n=0 new
+  local t seen="" tags="" refused="" why n=0
   for t in $ADOPT_TAGS; do
     _has_line "$seen" "$t" && continue
     seen="${seen}${t}"$'\n'; tags="${tags} ${t}"; n=$((n+1))
-    why=""
-    if catalog_tags | grep -xF -- "$t" >/dev/null; then why="already in the catalogue"
-    elif ! _is_suggested "$t"; then why="not a pending suggestion"
-    else
-      why="$(_tag_refusal "$t")"
-      if [ -z "$why" ] && awk -F'|' -v t="$t" "${_AWK_RULES}"'
-          index($0, "# REVIEW: ") == 1 && _trimf($2) == t {
-            sub(/^# REVIEW: /, ""); if (_trimf($1) == "REVIEW" || _trimf($3) == "REVIEW" || _trimf($4) == "REVIEW" || _trimf($5) == "REVIEW") f = 1 }
-          END { exit !f }' "$CATALOG"; then
-        why="has unfilled fields; run --refresh-catalog first, or edit the row by hand"
-      fi
-    fi
+    why="$(_adopt_refusal "$t")"
     [ -z "$why" ] || refused="${refused}  ${t}: ${why}"$'\n'
   done
   if [ "$n" -eq 0 ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
@@ -1130,27 +1201,30 @@ adopt_suggestions() {
     printf 'Pending suggestions are the "# REVIEW:" lines in %s.\n' "$CATALOG" >&2
     exit 1
   fi
-  new="$(mktemp)"
-  # Drop the tags' "# REVIEW:" lines and append them, unchanged and in file
-  # order, as live rows. NOTES stay generated, so later refreshes re-vet
-  # them like any other generated row.
-  awk -F'|' -v list="$tags" -v hdr="# --- Adopted by --adopt on $(date +%Y-%m-%d) ---" "${_AWK_RULES}"'
-    BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
-    index($0, "# REVIEW: ") == 1 && (_trimf($2) in want) { r = $0; sub(/^# REVIEW: /, "", r); rows[++k] = r; next }
-    { print }
-    END { print hdr; for (i = 1; i <= k; i++) print rows[i] }' "$CATALOG" > "$new"
-  printf '\n'
-  diff "$CATALOG" "$new" || true
-  if confirm "Adopt ${n} model(s) into the live catalogue?"; then
-    cp "$CATALOG" "${CATALOG}.backup-$(date +%Y%m%d-%H%M%S)"
-    _stamp_last_updated "$new" > "$CATALOG"
-    rm -f "$new"
-    ok "Adopted ${n} model(s); Last-Updated set to today. Backup kept alongside it."
-    printf 'Run %s --recommend to see the picks, then --sync-models to pull.\n' "$SCRIPT_NAME"
-  else
-    rm -f "$new"
-    log "Left the live catalogue unchanged."
+  _adopt_write "$tags" "$n" "--adopt"
+}
+
+# --adopt-fitting: adopt every pending tag that could be picked on this
+# machine (in "Would fit") and that --adopt would accept, in one step
+# (Chris, 2026-12-14: "is there a way to adopt all at once?").
+adopt_fitting() {
+  detect_system
+  ensure_catalog
+  local t size arch roles tags="" n=0 list=""
+  while IFS=$'\t' read -r t size arch; do
+    [ -n "$t" ] || continue
+    roles="$(awk -F'|' -v t="$t" "${_AWK_RULES}"'index($0, "# REVIEW: ") == 1 && _trimf($2) == t {
+      r = _trimf($5); if (!(r in s)) { s[r] = 1; o = o (o == "" ? "" : ", ") r } } END { print o }' "$CATALOG")"
+    list="${list}  ${t} (${size} GB, ${arch}, ${roles})"$'\n'; tags="${tags} ${t}"; n=$((n+1))
+  done <<EOF_FIT
+$(_fitting_pending)
+EOF_FIT
+  if [ "$n" -eq 0 ]; then
+    printf '\nNo pending suggestion fits this machine; nothing to adopt.\n'
+    return 0
   fi
+  printf '\nThese %d model(s) fit this machine:\n%s' "$n" "$list"
+  _adopt_write "$tags" "$n" "--adopt-fitting"
 }
 
 # ===========================================================================
@@ -1540,7 +1614,14 @@ MODES
                     --discover. Repeat it or separate tags with commas.
                     Shows the diff and asks first. If any tag is unknown,
                     already live, unfilled, a cloud tag or a build, nothing
-                    is changed and it exits 1. Needs no network.
+                    is changed and it exits 1. Needs no network. Prints
+                    which picks changed.
+    --adopt-fitting Adopt every pending suggestion that could be picked on
+                    this machine (the "Would fit" list) in one step: lists
+                    them, shows the diff, asks once, then prints which picks
+                    changed. Picks go to the largest model that fits, so an
+                    unfamiliar model can replace a curated pick; read the
+                    list before answering yes.
     --version       Print the script version and exit.
     --help          Show this text and exit.
 OPTIONS
@@ -2417,6 +2498,24 @@ start_searxng_container() {
 # ===========================================================================
 # ARGUMENT PARSING
 # ===========================================================================
+# The adopt modes refuse to be combined with another mode (or each other):
+# the last mode would otherwise win and silently drop a list of named tags
+# (independent review, 2026-12-14). Other combinations keep last-wins.
+_modes_seen=""; _n_modes=0; _adopting="no"; _skip="no"
+for _a in "$@"; do
+  # An option's value is never a mode (--model --status names a tag).
+  if [ "$_skip" = "yes" ]; then _skip="no"; continue; fi
+  case "$_a" in --adopt|--model|--searxng-url|--searxng-port|--webui-port) _skip="yes" ;; esac
+  case "$_a" in
+    --install|--update|--upgrade|--status|--recommend|--sync-models|--uninstall|--check-models|--refresh-catalog|--refresh-catalog-apply|--adopt|--adopt-fitting|--help|-h|--version)
+      case "$_a" in --adopt|--adopt-fitting) _adopting="yes" ;; esac
+      case "$_a" in --upgrade) _a="--update" ;; -h) _a="--help" ;; esac
+      case " $_modes_seen " in *" $_a "*) ;; *) _modes_seen="$_modes_seen $_a"; _n_modes=$((_n_modes+1)) ;; esac ;;
+  esac
+done
+if [ "$_adopting" = "yes" ] && [ "$_n_modes" -gt 1 ]; then
+  error "Choose one mode, not:${_modes_seen}"
+fi
 MODE="install"
 CLI_SEARXNG_URL="" CLI_SEARXNG_PORT="" CLI_WEBUI_PORT=""
 while [ $# -gt 0 ]; do
@@ -2434,6 +2533,7 @@ while [ $# -gt 0 ]; do
     --refresh-catalog-apply) MODE="refresh-catalog-apply" ;;
     --discover)     DISCOVER="yes" ;;
     --accept-new)   ACCEPT_NEW="yes" ;;
+    --adopt-fitting) MODE="adopt-fitting" ;;
     --adopt)
       if [ $# -lt 2 ] || [ -z "$2" ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
       MODE="adopt"; ADOPT_TAGS="${ADOPT_TAGS} $(printf '%s' "$2" | tr ',' ' ')"
@@ -2479,6 +2579,7 @@ case "$MODE" in
   refresh-catalog)       build_catalog_proposal "$DISCOVER"; exit 0 ;;
   refresh-catalog-apply) apply_catalog_proposal "$DISCOVER"; exit 0 ;;
   adopt)                 adopt_suggestions; exit 0 ;;
+  adopt-fitting)         adopt_fitting; exit 0 ;;
 esac
 
 # ===========================================================================
