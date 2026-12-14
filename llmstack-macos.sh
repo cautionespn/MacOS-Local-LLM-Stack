@@ -711,7 +711,7 @@ _vet_candidates() {
     # the page must not be accepted beside it).
     local seed=""
     for rt in $rev_tags; do
-      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -qxF -- "$rt" || seed="${seed} ${rt}"
+      printf '%s\n' "$tags_in" | sed "s#^#${fam}:#" | grep -xF -- "$rt" >/dev/null || seed="${seed} ${rt}"
     done
     rev_tags="$seed"
   fi
@@ -725,14 +725,14 @@ _vet_candidates() {
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     t="${fam}:${t}"
-    printf '%s\n' "$cat_tags" | grep -qxF -- "$t" && continue
+    printf '%s\n' "$cat_tags" | grep -xF -- "$t" >/dev/null && continue
     if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
     mkey="$(_model_key "$t")"
-    [ -n "$mkey" ] && printf '%s\n' "$keys" | grep -qxF -- "$mkey" && continue
+    [ -n "$mkey" ] && printf '%s\n' "$keys" | grep -xF -- "$mkey" >/dev/null && continue
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
-    printf '%s' "$ids" | grep -qxF -- "$id" && continue
+    printf '%s' "$ids" | grep -xF -- "$id" >/dev/null && continue
     ids="${ids}${id}"$'\n'
     keys="${keys}"$'\n'"${mkey}"
     size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
@@ -778,7 +778,7 @@ _newest_families() {
     | grep -oE 'href="/library/[a-zA-Z0-9._-]+"' \
     | sed -E 's#href="/library/([^"]+)"#\1#' \
     | awk '!seen[$0]++' \
-    | while IFS= read -r f; do printf '%s\n' "$known" | grep -qxF -- "$f" || printf '%s\n' "$f"; done \
+    | while IFS= read -r f; do printf '%s\n' "$known" | grep -xF -- "$f" >/dev/null || printf '%s\n' "$f"; done \
     | head -n "$DISCOVER_NEWEST" || true
 }
 
@@ -1005,7 +1005,7 @@ build_catalog_proposal() {
     printf '%s\n' "$acc_hdr" >> "$tmp"
     while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
       [ -n "$ctag" ] || continue
-      printf '%s\n' "$accepted" | grep -qxF -- "$ctag" || continue
+      printf '%s\n' "$accepted" | grep -xF -- "$ctag" >/dev/null || continue
       printf '%s|%s|%s|%s|%s|%s|%s\n' "$cmin" "$ctag" "$csize" "$carch" "$crole" "$cver" "$cnotes" >> "$tmp"
       accepted_rows=$((accepted_rows+1))
     done < "$cands"
@@ -1090,7 +1090,7 @@ adopt_suggestions() {
     _has_line "$seen" "$t" && continue
     seen="${seen}${t}"$'\n'; tags="${tags} ${t}"; n=$((n+1))
     why=""
-    if catalog_tags | grep -qxF -- "$t"; then why="already in the catalogue"
+    if catalog_tags | grep -xF -- "$t" >/dev/null; then why="already in the catalogue"
     elif ! _is_suggested "$t"; then why="not a pending suggestion"
     else
       why="$(_tag_refusal "$t")"
@@ -1760,7 +1760,7 @@ UPDATED
   if [ -n "$line" ]; then
     tag="$(field "$line" 2)"
     printf 'Current recommendation for this machine (%s GB): %s\n' "$SYS_RAM_GB" "$tag"
-    if ! ollama list 2>/dev/null | awk '{print $1}' | grep -qx "$tag"; then
+    if ! ollama list 2>/dev/null | awk '{print $1}' | grep -x "$tag" >/dev/null; then
       printf 'Not installed. To add it:  ollama pull %s\n' "$tag"
     fi
     printf '\n'
@@ -1813,7 +1813,7 @@ BANNER
   fi
   if [ "$SEARXNG_MODE" = "local" ]; then
     log "Step 3: Remove the SearXNG container"
-    if command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx searxng; then
+    if command -v docker >/dev/null 2>&1 && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -x searxng >/dev/null; then
       echo "    Stops and deletes the 'searxng' container."
       if confirm "Remove the SearXNG container?"; then
         docker rm -f searxng >/dev/null 2>&1 || warn "Could not remove the container."
@@ -2014,14 +2014,14 @@ SUMMARY
 _model_norm() { case "$1" in *:*) printf '%s' "$1" ;; *) printf '%s:latest' "$1" ;; esac; }
 
 # True if the newline-separated list $1 contains the exact line $2.
-_has_line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+_has_line() { printf '%s\n' "$1" | grep -xF -- "$2" >/dev/null; }
 
 # True if `ollama show` lists an embedding capability. Fail-soft: an Ollama
 # without a Capabilities section simply reports false.
 _is_embedding_model() {
   ollama show "$1" 2>/dev/null \
     | awk 'tolower($0) ~ /capabilities/ { f = 1; next } f && /^[[:space:]]*$/ { f = 0 } f' \
-    | grep -qi 'embedding'
+    | grep -i 'embedding' >/dev/null
 }
 
 # SHA-256 of a file (macOS shasum, or sha256sum elsewhere).
@@ -2691,9 +2691,9 @@ SEARXNG_YML
     log "SearXNG configuration already present; keeping it."
   fi
   if colima status >/dev/null 2>&1; then
-    if docker ps -a --format '{{.Names}}' | grep -qx searxng; then
+    if docker ps -a --format '{{.Names}}' | grep -x searxng >/dev/null; then
       log "SearXNG container exists."
-      docker ps --format '{{.Names}}' | grep -qx searxng || docker start searxng >/dev/null
+      docker ps --format '{{.Names}}' | grep -x searxng >/dev/null || docker start searxng >/dev/null
     else
       log "Creating the SearXNG container"
       start_searxng_container
@@ -2846,7 +2846,7 @@ if [ "$SKIP_MODEL" != "yes" ] && [ -n "$MODEL_TAG" ]; then
     sleep 1
     [ "$i" -eq 30 ] && error "The Ollama API did not respond after 30 seconds."
   done
-  if ollama list | awk '{print $1}' | grep -qx "$MODEL_TAG"; then
+  if ollama list | awk '{print $1}' | grep -x "$MODEL_TAG" >/dev/null; then
     log "Model already present: $MODEL_TAG"
   else
     log "Pulling $MODEL_TAG. This is a large download and will take a while."
