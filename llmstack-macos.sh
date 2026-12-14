@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.11.1
+# llmstack-macos.sh  v3.11.2
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="3.11.1"
+SCRIPT_VERSION="3.11.2"
 CATALOG_DATE="2026-09-30"
 # The script version in which the built-in catalogue rows last changed.
 # Written into every built-in catalogue; --sync-models offers to replace a
@@ -410,6 +410,8 @@ report_catalog_age() {
 # --refresh-catalog both exit 0 even when every probe fails.
 REGISTRY_BASE="https://registry.ollama.ai/v2/library"
 REGISTRY_ACCEPT="application/vnd.docker.distribution.manifest.v2+json"
+# What Ollama itself accepts: a manifest list where the registry has one.
+REGISTRY_LIST_ACCEPT="application/vnd.ollama.manifest.list.v2+json, ${REGISTRY_ACCEPT}"
 # Candidates come from each family's tags page on ollama.com: the registry
 # has no tag-list endpoint (tags/list is 404, LLM-017, 2026-11-28). These
 # size tokens are only the fallback when a catalogue family's page can't be
@@ -2200,18 +2202,28 @@ _sha256() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | awk '{ print $1 }'
 }
 
-# The ID `ollama list` shows for a model is the first 12 hex digits of the
-# SHA-256 of its local manifest, and the registry serves that manifest byte
-# for byte (both verified on a real install, v3.6.0). So an installed build
-# is outdated exactly when its ID differs from the SHA-256 of the manifest
-# the registry now serves - one small request, no download.
-# Echoes those 12 digits, or nothing if the manifest could not be fetched.
-_registry_manifest_id() {
+# The IDs a current install of tag $1 may have, space-separated, or nothing
+# if the manifest could not be fetched. The ID `ollama list` shows is the
+# first 12 hex digits of the digest of the manifest Ollama pulled. Asked as
+# Ollama asks, the registry serves either one manifest (the ID is its
+# SHA-256) or a manifest list with one entry per build, such as GGUF for
+# llama.cpp and MLX safetensors (the ID is the digest of whichever entry
+# Ollama chose, so any entry is current). Until 3.11.2 / 1.5.2 only the
+# Docker manifest was asked for, which for a listed tag is the GGUF entry, so
+# an MLX pull always looked outdated (deepthought, LLM-019 to LLM-021,
+# 2026-12-14). One small request, no download.
+_registry_build_ids() {
   local t="$1" f
   f="$(mktemp)"
-  if curl -s -f --max-time 15 -H "Accept: ${REGISTRY_ACCEPT}" \
+  if curl -s -f --max-time 15 -H "Accept: ${REGISTRY_LIST_ACCEPT}" \
        "${REGISTRY_BASE}/${t%%:*}/manifests/${t##*:}" -o "$f" 2>/dev/null && [ -s "$f" ]; then
-    _sha256 "$f" | cut -c1-12
+    # A list: a "manifests" array and the list media type (a list holds no
+    # other digests). An empty list gives no IDs, so the pick is unchecked.
+    if grep '"manifests"' "$f" >/dev/null && grep 'vnd\.ollama\.manifest\.list' "$f" >/dev/null; then
+      { grep -oE 'sha256:[0-9a-f]{64}' "$f" || true; } | cut -c8-19 | sort -u | tr '\n' ' '
+    else
+      _sha256 "$f" | cut -c1-12
+    fi
   fi
   rm -f "$f"
 }
@@ -2330,7 +2342,7 @@ _pull_resuming() {
 sync_models() {
   local listing inst="" m gen role line rows="" picks picktags sel="" cands=""
   local tag size arch roles st need sz pulled="" updated="" failed="" removed="" kept=""
-  local states="" reachable="no" lid rid kind
+  local states="" reachable="no" lid rids kind
   detect_system
   ensure_catalog
   cat <<'SYNCHDR'
@@ -2414,10 +2426,10 @@ EOF_LIST
       st="unchecked"
     else
       lid="$(printf '%s\n' "$listing" | awk -v m="$tag" 'NR > 1 { n = $1; if (n !~ /:/) n = n ":latest"; if (n == m) { print $2; exit } }')"
-      rid="$(_registry_manifest_id "$tag")"
-      if [ -z "$rid" ] || [ -z "$lid" ]; then st="unchecked"
-      elif [ "$rid" = "$lid" ]; then st="current"
-      else st="outdated"
+      rids="$(_registry_build_ids "$tag")"
+      if [ -z "$rids" ] || [ -z "$lid" ]; then st="unchecked"
+      else
+        case " $rids " in *" $lid "*) st="current" ;; *) st="outdated" ;; esac
       fi
     fi
     states="${states}${tag}|${st}"$'\n'

@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.1)
+# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.2)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -22,7 +22,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/MacOS-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 3.11.1 (2026-12-14), tag `3.11.1` |
+| Current version | 3.11.2 (2026-12-14), tag `3.11.2` |
 | Catalogue generation | 3.4.0 |
 | Verified on | deepthought, an M4 Pro with 64 GB (real install, sync, outdated-build check); CI on Ubuntu with simulated hardware; a conditional macOS-runner job |
 
@@ -121,7 +121,7 @@ Install Homebrew, `python@3.11` and a container runtime only as needed. Prefer p
 
 **Mode rules.**
 - **`--help`** is comprehensive: synopsis, every mode and option, components, file layout, ports, startup behaviour *and its limits*, the security note, requirements, post-install steps, exit status and examples.
-- **`--version`** prints `llmstack-macos.sh v3.11.1` and exits 0.
+- **`--version`** prints `llmstack-macos.sh v3.11.2` and exits 0.
 - **`--recommend` and `--status`** are read-only. `--recommend` ends by pointing at `--sync-models`, and notes a catalogue whose generation predates the built-in one.
 - **`--uninstall`** confirms **each artifact separately**:
   - Every prompt defaults to no, and bare Enter skips.
@@ -165,9 +165,13 @@ This mode brings installed models in line with the current picks. **The safety p
 
    The state is one of:
    - `not installed`
-   - `current`: the `ollama list` ID equals the first 12 hex characters of the SHA-256 of the manifest the registry serves for the tag.
-   - `outdated`: the two differ.
-   - `unchecked`: the registry was unreachable or the manifest could not be fetched.
+   - `current`: the `ollama list` ID matches what the registry serves for the tag, asked with `Accept: application/vnd.ollama.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json`:
+     - a **single manifest**: the ID equals the first 12 hex characters of its SHA-256;
+     - a **manifest list** (a body with a `"manifests"` array and the media type `application/vnd.ollama.manifest.list.v2+json`, one entry per build, such as GGUF for llama.cpp and MLX safetensors): the ID equals the first 12 hex characters of **any** entry's digest. Ollama pulls one entry of its own choosing (MLX on deepthought with Ollama 0.40.22) and its ID is that entry's digest, so any entry is a current build of the tag.
+   - `outdated`: no match.
+   - `unchecked`: the registry was unreachable, the manifest could not be fetched, or a list had no entry digests.
+
+   Before macOS 3.11.2 and Ubuntu and Windows 1.5.2 the check asked for the Docker manifest only. For a tag the registry also serves as a list, that is the GGUF entry, so an MLX pull was always `outdated` and its update downloaded nothing (deepthought, LLM-019 to LLM-021, 2026-12-14: Ollama 0.40.22 pulled `qwen4:35b-a3b` as MLX, ID `8669a5d169d3`, the list's second entry). Registry probes and the refresh's alias IDs still ask for the Docker manifest only.
 
    If no role has a pick, warn "Nothing in the catalogue fits this machine, so there is nothing to sync." and exit 0, before any registry check.
 
@@ -248,7 +252,7 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
   2. Drop every **hosted** tag: one with a `-`-separated token `cloud` (`cloud`, `27b-cloud`, `1017-cloud`). It runs on ollama.com, not on this machine, and its 0.1 GB manifest "fits" any machine (deepthought, 2026-12-14).
   3. Drop every tag with a **build token**. Split the tag on `-`; a build token matches, case-insensitively, `q[0-9].*`, `iq[0-9].*`, `int[0-9].*`, `f16`, `f32`, `fp8`, `fp16`, `fp32`, `bf16`, `nvfp4`, `mxfp8`, `qat`, `mlx.*`, `mtp.*` or `dflash.*`. So `27b-coding-mtp-q4_K_M`, `35b-a3b-mlx-bf16`, `125b-mlx`, `35b-a3b-int8`, `26b-a5b-iq4_NL`, `40b-a2b-qat-int4` and `12b-it-qat` are dropped, and `35b-a3b-coding` is kept. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0, `int*`, `iq*`, `f16`/`f32`/`fp8`/`fp32` and `qat` were not build tokens, so `qwen3.5:35b-a3b-int8` (37.8 GB) became a live row and outranked `qwen3.6:35b-a3b` (23 GB) on size alone (deepthought, 2026-12-14).
   4. If nothing survives step 3, keep instead the tags whose only build token is a final `q4_K_M` (`qwen3.8-flash-next` publishes only builds such as `125b-a6b-q4_K_M`, 2026-11-28).
-  5. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest, as in `--sync-models`) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
+  5. Probe each survivor's manifest, longest tag first; only a 200 counts. Skip a tag already in the catalogue or already suggested, and skip a tag whose manifest ID (the first 12 hex characters of the SHA-256 of the manifest served for the Docker media type only) equals that of a catalogue tag or `# REVIEW:` suggestion of the same family, or of a candidate already kept: it is an alias (`qwen3.6:35b` serves the same model as `qwen3.6:35b-a3b`). Longest-first keeps the more explicit name. Pending suggestions must seed the IDs, or the alias of a suggestion still waiting for review is suggested on the next refresh (independent review, 2026-11-28).
   6. Skip a tag that is **another build** of a model already present. Its **model key** is the part after the colon, split on `-`, with build tokens and the tokens `it` and `instruct` removed (case-insensitive), the rest joined by `-`. A candidate is skipped when its model key equals that of a **different** tag that is a catalogue tag or `# REVIEW:` suggestion of the same family, or a candidate already kept: `gemma4:26b-a4b` beside the catalogue's `gemma4:26b-a4b-it-qat`, `qwen3.6:27b` beside a suggested `qwen3.6:27b-instruct`. Different manifests are not enough to make two builds two models. When several seeded tags share a key, the first in catalogue order (catalogue rows, then pending suggestions, then kept candidates) holds it, so two pending builds of one model can't block each other. Every pending suggestion seeds the keys, including those re-vetted under `--accept-new` (only the alias IDs leave those out), so a pending `27b` is accepted and a longer `27b-instruct` on the same page is skipped, not the reverse (independent review, 2026-12-14).
   - Families are always read from the live catalogue file: a family whose rows were all rejected or are dead is still scanned, so its models can come back (independent review, 2026-12-14). Tags, alias IDs and model keys come from the re-vetted proposal.
   - A `# REVIEW:` line is matched by its trimmed tag everywhere (suggested-before checks, `--adopt`, the report), as the catalogue allows padded fields.
@@ -689,6 +693,7 @@ The README must cover:
   - a missing marker is replaced only on yes, with a backup
   - an older generation is offered and the current one is not
   - an outdated pick is offered for update and a current one is not
+  - **3.11.2:** with the registry serving a manifest list, an installed MLX entry and an installed GGUF entry are both `current`, an ID matching no entry is `outdated`, a list with no entries is `unchecked`, and a tag served as a single manifest is judged as before
   - a failed update blocks removals
   - an unreachable registry marks picks `unchecked`
   - a disk shortfall stops before any pull
@@ -769,6 +774,7 @@ The `--recommend` notes per tier:
 
 | Version | Change |
 |---|---|
+| 3.11.2 | `--sync-models` understands manifest lists: a model Ollama pulled as its MLX build no longer shows as outdated after every update (deepthought, 2026-12-14) |
 | 3.11.1 | When no pending suggestion fits this machine, the report says so and why, and no longer suggests `--adopt` (deepthought, 2026-12-14) |
 | 3.11.0 | `--adopt-fitting` adopts every pending suggestion that could be picked on this machine in one confirmed step; `--adopt` and `--adopt-fitting` print which picks changed; the pending report mentions `--adopt-fitting` (Chris, 2026-12-14) |
 | 3.10.0 | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `--adopt <tag>` makes named suggestions live (the way a `--discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |

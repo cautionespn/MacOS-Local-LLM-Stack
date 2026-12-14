@@ -521,7 +521,7 @@ The block is delimited by start and end markers. Re-running the installer **repl
 5. **Pulls everything you chose.** A download that is cut off resumes by itself (see below). If any pull still fails, nothing is removed.
 6. **Only then offers each other installed model for removal, one at a time.** Embedding models get an explicit warning, because Open WebUI may use them for document search.
 
-**How "outdated" is detected.** The ID `ollama list` shows is the start of the SHA-256 of the model's local manifest, and the registry serves that manifest byte for byte. If the digest of the registry's current manifest differs from your ID, a newer build has been published under the same tag. Checking takes one small request per pick, with no download. This matters because tags move: a `qwen3.6:35b-a3b` pulled seven weeks earlier had different weights from the one Ollama now serves. It also stopped sharing weights with the `-coding` tag, costing a second 22 GB copy until it was updated.
+**How "outdated" is detected.** The ID `ollama list` shows is the start of the digest of the manifest Ollama pulled. The registry serves a tag either as one manifest or as a list of builds (GGUF for llama.cpp, MLX safetensors), and Ollama pulls the build that suits the machine. If your ID matches neither the manifest nor any build in the list, a newer build has been published under the same tag. Checking takes one small request per pick, with no download. This matters because tags move: a `qwen3.6:35b-a3b` pulled seven weeks earlier had different weights from the one Ollama now serves. It also stopped sharing weights with the `-coding` tag, costing a second 22 GB copy until it was updated.
 
 Every prompt defaults to no, so pressing Enter never downloads or deletes anything. A pick you decline to pull is never offered for removal — it's still a recommendation.
 
@@ -891,6 +891,10 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.11.2
+
+- **`--sync-models` understands manifest lists.** The registry now serves some models as several builds (GGUF for llama.cpp, MLX safetensors), and Ollama pulls the one that suits the machine. A model pulled as its MLX build no longer shows as `outdated` after every update; any build in the list counts as current.
 
 ### v3.11.1
 
