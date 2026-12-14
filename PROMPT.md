@@ -272,12 +272,12 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
   - Picks stay "the largest that fits", so an accepted model can become a pick. That is the point of the switch, and why `--refresh-catalog-apply` still shows the diff and asks once, defaulting to no.
 - **Generated rows are re-vetted on every refresh** (with or without `--accept-new`). A live row whose NOTES still read as generated — they begin `Auto-added ` and end `Edit freely.` — is the program's, not a person's, so the current candidate rules apply to it again. It needs no network. Walking the file in order, such a row is commented out in place as `# REJECTED (<reason>): <row as read>` when:
   - its tag is hosted: reason `hosted on ollama.com, not local`;
-  - its tag has a build token: reason `a build, not a separate model`;
+  - its tag has a build token, other than a lone final `q4_K_M` (the form step 4 keeps for a family that publishes only builds): reason `a build, not a separate model`;
   - its model key equals that of a kept live row of the same family with a different tag — any row a person wrote (wherever it is in the file), or a generated row earlier in the file that was not rejected: reason `another build of <that tag>`;
   - it is a coding model and its ROLE is not `coding`, or it is not a coding model and its ROLE is `coding`: reason `role <ROLE> does not fit this model`.
 
   A rejected row is not probed. A row whose NOTES a person has changed is never re-vetted: it is human judgment. A tag with no row left live counts as **absent** for this run's candidates, so a model the rules still allow comes back correctly in the same run (`qwen3.6:27b-coding` returns as one `coding` row: live with `--accept-new`, else a `# REVIEW:` comment). Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 nothing re-checked generated rows, so the 3.9.0 rules' mistakes stayed live (deepthought, 2026-12-14).
-- **Pending suggestions are re-vetted the same way.** A `# REVIEW:` line is dropped from the proposal when its tag is hosted, has a build token, or has the model key of a live row of its family with a different tag, or when its ROLE is not `REVIEW` and does not fit the coding rule. A tag whose lines are all dropped counts as absent, so it is suggested again, correctly, if the rules still allow it. These lines are generated comments, so nothing a person wrote is lost.
+- **Pending suggestions are re-vetted the same way.** A `# REVIEW:` line is dropped from the proposal when its tag is hosted, has a build token (the same lone-`q4_K_M` exception), or has the model key of a live row of its family with a different tag, or when its ROLE is not `REVIEW` and does not fit the coding rule. A tag whose lines are all dropped counts as absent, so it is suggested again, correctly, if the rules still allow it. These lines are generated comments, so nothing a person wrote is lost.
 - The proposal's summary line reads `Summary: <live> live, <dead> dead, <s> new suggestion(s) added as "# REVIEW:" comments, <a> new live row(s), <r> generated row(s) rejected, <p> suggestion line(s) dropped.`
 - The proposal leaves `Last-Updated` alone.
 - Field trimming must not mangle apostrophes. In bash that means parameter expansion, never `xargs`.
@@ -294,7 +294,7 @@ When stdin is a list of answers, as in tests, loops that prompt must not consume
   - it has no `# REVIEW:` line: `not a pending suggestion`;
   - it already has a live row: `already in the catalogue`;
   - any of its lines has MIN_RAM, SIZE, ARCH or ROLE `REVIEW`: `has unfilled fields; run --refresh-catalog first, or edit the row by hand`;
-  - it is hosted, or has a build token: the re-vetting reason.
+  - it is hosted, or has a build token (the same lone-`q4_K_M` exception): the re-vetting reason.
 
   If any tag is refused, it prints every refusal, changes nothing, and exits 1, so a typo can't half-apply a list.
 - It needs no network: the suggestion was vetted when it was made, and `--check-models` or a refresh re-checks it later.
