@@ -1122,14 +1122,20 @@ jobs:
             '24|qwen3.5:27b-int4|16.1|dense|daily|yes|my own notes' \
             "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g" "# REVIEW: 32|flint:40b-a2b-qat-int4|22.6|moe|daily|yes|$g" \
             "# REVIEW: 48|flint:40b-a2b|22.9|moe|daily|yes|$g" "# REVIEW: 32|north-mini-code-1.0:q4_K_M|18.6|dense|daily|yes|$g" \
-            "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g" "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g" > "$c"
+            "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g" "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g" \
+            "16|gen:12b|7.6|dense|daily|yes|$g" "16|gen:12b-instruct|7.9|dense|daily|yes|$g" \
+            "# REVIEW: 32|gemma4:26b-a4b|18.8|moe|vision|yes|$g" "# REVIEW: 16|gemma4:12b|7.6|dense|vision|yes|$g" \
+            "48|allbad:27b-int8|29.6|dense|daily|yes|$g" > "$c"
           pages="$(mktemp -d)"
           printf '<a href="/library/qwen3.6:27b-coding">\n<a href="/library/qwen3.6:35b-a3b">\n' > "$pages/qwen3.6.tags.html"
           printf '<span class="bg-indigo-50">vision</span><span class="bg-indigo-50">thinking</span>\n' > "$pages/qwen3.6.html"
-          for f in gemma4 qwen3.5; do printf '<a href="/library/%s:latest">\n' "$f" > "$pages/$f.tags.html"; printf '\n' > "$pages/$f.html"; done
+          for f in gemma4 qwen3.5; do printf '<a href="/library/%s:latest">\n' "$f" > "$pages/$f.tags.html"; printf '<span class="bg-indigo-50">tools</span>\n' > "$pages/$f.html"; done
           export FAKE_PAGES="$pages" FAKE_SIZES="qwen3.6:27b-coding=17769076433"
-          export FAKE_LIVE="llama3.3:70b gemma4:26b-a4b-it-qat qwen3.6:35b-a3b gemma4:12b qwen3.5:27b-int4 qwen3.6:27b-coding flashy:125b-a6b-q4_K_M"
-          printf '<a href="/library/flashy:125b-a6b-q4_K_M">\n' > "$pages/flashy.tags.html"; printf '\n' > "$pages/flashy.html"
+          export FAKE_LIVE="llama3.3:70b gemma4:26b-a4b-it-qat qwen3.6:35b-a3b gemma4:12b qwen3.5:27b-int4 qwen3.6:27b-coding flashy:125b-a6b-q4_K_M gen:12b allbad:27b"
+          printf '<a href="/library/flashy:125b-a6b-q4_K_M">\n' > "$pages/flashy.tags.html"; printf '<span class="bg-indigo-50">tools</span>\n' > "$pages/flashy.html"
+          printf '<a href="/library/gen:12b">\n<a href="/library/gen:12b-instruct">\n' > "$pages/gen.tags.html"; printf '<span class="bg-indigo-50">tools</span>\n' > "$pages/gen.html"
+          # allbad's only row is rejected; the family must still be scanned, so allbad:27b comes back.
+          printf '<a href="/library/allbad:27b-int8">\n<a href="/library/allbad:27b">\n' > "$pages/allbad.tags.html"; printf '<span class="bg-indigo-50">tools</span>\n' > "$pages/allbad.html"
           run() { HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh "$@" 2>&1; }
           out="$(run --refresh-catalog --accept-new)"; echo "$out"; p="$c.proposed"; cat -n "$p"
           has()   { grep -qxF -- "$1" "$p" || { echo "::error::[re-vet] missing line: $1"; exit 1; }; echo "ok   $1"; }
@@ -1147,16 +1153,21 @@ jobs:
           has "# REVIEW: 192|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
           has "192|flashy:125b-a6b-q4_K_M|120.1|moe|daily|yes|$g"
           hasnt 'kimi-k3'; hasnt 'flint:40b-a2b-qat-int4'; hasnt 'north-mini-code'
+          # Another build of an earlier generated row; a REVIEW line with a live row's key; a REVIEW line whose tag is live.
+          has "# REJECTED (another build of gen:12b): 16|gen:12b-instruct|7.9|dense|daily|yes|$g"
+          hasnt '^# REVIEW: [^|]*\|gemma4:26b-a4b\|'; hasnt '^# REVIEW: [^|]*\|gemma4:12b\|'
+          has "# REJECTED (a build, not a separate model): 48|allbad:27b-int8|29.6|dense|daily|yes|$g"
+          grep -qE '^[0-9]+\|allbad:27b\|' "$p" || { echo "::error::[re-vet] a family whose rows were all rejected was not scanned"; exit 1; }
           # The wrongly-roled coding model comes back, in the same run, as one live coding row.
           grep -qE '^32\|qwen3\.6:27b-coding\|17\.8\|dense\|coding\|yes\|Auto-added ' "$p" || { echo "::error::[re-vet] coding row not re-added"; exit 1; }
           [ "$(grep -cE '^[0-9]+\|qwen3\.6:27b-coding\|' "$p")" -eq 1 ] || { echo "::error::[re-vet] more than one live -coding row"; exit 1; }
-          echo "$out" | grep -q '6 generated row(s) rejected, 3 suggestion line(s) dropped\.' || { echo "::error::[re-vet] summary counts"; exit 1; }
+          echo "$out" | grep -q '8 generated row(s) rejected, 5 suggestion line(s) dropped\.' || { echo "::error::[re-vet] summary counts"; exit 1; }
           label="picks after re-vet"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$p")"
           expect 'daily: +qwen3\.6:35b-a3b$'; expect 'coding: +qwen3\.6:27b-coding$'; reject 'int8'
           # Idempotent: a second refresh of the result rejects and drops nothing more.
           mv "$p" "$c"; out="$(run --refresh-catalog --accept-new)"
           echo "$out" | grep -q '0 generated row(s) rejected, 0 suggestion line(s) dropped\.' || { echo "::error::[re-vet] second refresh changed more"; echo "$out"; exit 1; }
-          [ "$(grep -c '^# REJECTED' "$c.proposed")" -eq 6 ] || { echo "::error::[re-vet] REJECTED lines changed on a second refresh"; exit 1; }
+          [ "$(grep -c '^# REJECTED' "$c.proposed")" -eq 8 ] || { echo "::error::[re-vet] REJECTED lines changed on a second refresh"; exit 1; }
           echo "ok   re-vet comments out bad generated rows, drops bad suggestions, spares edited rows, and is idempotent"
 
       - name: 'Refresh apply 3.10.0: nothing to change only offers to mark the catalogue reviewed'
@@ -1220,6 +1231,43 @@ jobs:
           expect 'daily: +qwen4:35b-a3b$'; expect 'vision: +qwen4:35b-a3b$'
           echo "ok   --adopt: live under its header, all-or-nothing, picked"
 
+      - name: 'Refresh 3.10.0 (independent review): key seeds, absent tags, padded and empty --adopt, missing date, no final newline'
+        run: |
+          run() { HOME="$h" PATH="$RUNNER_TEMP/fakecurl:$PATH" ./llmstack-macos.sh "$@" 2>&1; }
+          pages="$(mktemp -d)"; export FAKE_PAGES="$pages"
+          # A pending 27b is accepted; the longer 27b-instruct, the same model, is skipped (not the reverse).
+          h="$(mktemp -d)"; mkdir -p "$h/.config/llmstack"; c="$h/.config/llmstack/models.catalog"
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 24|qwen3.6:27b|17.8|dense|daily|yes|pending' > "$c"
+          printf '<a href="/library/qwen3.6:27b">\n<a href="/library/qwen3.6:27b-instruct">\n' > "$pages/qwen3.6.tags.html"; printf '<span class="bg-indigo-50">tools</span>\n' > "$pages/qwen3.6.html"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:27b-instruct"
+          out="$(run --refresh-catalog --accept-new)"; p="$c.proposed"; cat -n "$p"
+          grep -qE '^[0-9]+\|qwen3\.6:27b\|' "$p" || { echo "::error::[keys] pending 27b not accepted"; exit 1; }
+          if grep -q 'qwen3\.6:27b-instruct' "$p"; then echo "::error::[keys] longer build of a pending tag taken"; exit 1; fi
+          mv "$p" "$c"; out="$(run --refresh-catalog --accept-new)"
+          echo "$out" | grep -q '0 generated row(s) rejected, 0 suggestion line(s) dropped\.' || { echo "::error::[keys] not a fixed point"; exit 1; }
+          # Without --accept-new, a rejected coding model comes back as a # REVIEW: comment with the coding role.
+          g='Auto-added 2026-11-28 by --refresh-catalog (arch from tag; vision). Edit freely.'
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' "32|qwen3.6:27b-coding|17.8|dense|daily|yes|$g" > "$c"
+          printf '<a href="/library/qwen3.6:27b-coding">\n' > "$pages/qwen3.6.tags.html"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b-coding"
+          out="$(run --refresh-catalog)"; p="$c.proposed"
+          grep -qE '^# REVIEW: [0-9]+\|qwen3\.6:27b-coding\|[0-9.]+\|dense\|coding\|' "$p" || { echo "::error::[absent] not re-suggested as coding"; cat -n "$p"; exit 1; }
+          # --adopt matches a padded line; "," leaves no tag.
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 48 | qwen4:35b-a3b | 37.0 | moe | daily | yes | x' > "$c"
+          rc=0; out="$(printf 'y\n' | run --adopt qwen4:35b-a3b)" || rc=$?
+          [ "$rc" -eq 0 ] && grep -qE '^48 \| qwen4:35b-a3b \|' "$c" || { echo "::error::[adopt] padded line not adopted: $out"; exit 1; }
+          cp "$c" "$RUNNER_TEMP/pad.before"; rc=0; out="$(printf 'y\n' | run --adopt ,)" || rc=$?
+          [ "$rc" -eq 1 ] && echo "$out" | grep -q 'adopt needs a tag' && cmp -s "$c" "$RUNNER_TEMP/pad.before" || { echo "::error::[adopt] comma-only value: rc=$rc $out"; exit 1; }
+          # A catalogue with no Last-Updated line gets one; one with no final newline is still "No changes".
+          printf '%s\n' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x' > "$c"
+          out="$(printf 'y\n' | run --adopt qwen4:35b-a3b)"
+          [ "$(head -n 1 "$c")" = "# Last-Updated: $(date +%Y-%m-%d)" ] || { echo "::error::[date] Last-Updated not added"; cat -n "$c"; exit 1; }
+          printf '%s\n%s' '# Last-Updated: 2026-01-01' '32|qwen3.6:35b-a3b|23|moe|daily|yes|kept' > "$c"
+          printf '<a href="/library/qwen3.6:latest">\n' > "$pages/qwen3.6.tags.html"; export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b"
+          out="$(printf 'n\n' | run --refresh-catalog-apply)"
+          echo "$out" | grep -q 'No changes: the proposal matches your catalogue\.' || { echo "::error::[empty diff] missing final newline counted as a change"; echo "$out"; exit 1; }
+          echo "ok   review cases"
+
       - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'
         run: |
           . "$RUNNER_TEMP/simulate.sh"
@@ -1230,25 +1278,28 @@ jobs:
           printf '%s\n' '# REVIEW: REVIEW|qwen3.6:27b|17.8|REVIEW|REVIEW|yes|x' \
             '# REVIEW: REVIEW|qwen3.8-flash-next:125b-a6b-q4_K_M|120.1|moe|REVIEW|yes|x' \
             '# REVIEW: REVIEW|granite4.2:8b|REVIEW|REVIEW|REVIEW|yes|x' \
-            '# REVIEW: REVIEW|qwen3.5:9b-x|6.6|REVIEW|REVIEW|yes|x' \
+            '# REVIEW: 16|qwen3.5:9b-x|6.6|moe|daily|yes|x' \
             '# REVIEW: 32|qwen3.6:27b|17.8|dense|vision|yes|x' \
             '# REVIEW: 128|bigram:1b|1.1|dense|daily|yes|x' \
+            '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x' \
             '# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|x' >> "$cat"
           label="recommend pending"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
-          expect '^6 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
+          expect '^7 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
           # 3.10.0: a dense row over the chip's dense cap (22.2 GB on an M4 Pro) can't be picked, so it doesn't "fit".
-          expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
+          expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\), qwen3\.6:27b \(17\.8 GB\)$'
           expect '^  To adopt one: run llmstack-macos\.sh --adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.$'
           expect '^  3 of them are from families already in your catalogue: llmstack-macos\.sh --refresh-catalog-apply --accept-new adopts those\.$'
           reject 'To adopt them: run .*--accept-new'
+          # Independent review: only lines --adopt would take (every field filled) can "fit".
+          reject 'unfilled:9b'
           label="recommend no dense cap"; out="$(simulate 'Intel Xeon' 12 64 '' "$cat")"
           expect 'Would fit this machine: .*bigdense:27b \(29\.6 GB\)'
           label="recommend small machine"; out="$(simulate 'Apple M1' 8 8 '' "$cat")"
-          expect '^6 suggested model'; reject 'Would fit this machine'
+          expect '^7 suggested model'; reject 'Would fit this machine'
           label="sync pending"; export FAKE_LIVE="llama3.3:70b"
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
-          expect '^6 suggested model'; expect '^  Would fit this machine: qwen3\.6:27b \(17\.8 GB\), qwen3\.5:9b-x \(6\.6 GB\)$'
+          expect '^7 suggested model'; expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\), qwen3\.6:27b \(17\.8 GB\)$'
           label="discover finds only"
           printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '32|qwen3.6:35b-a3b|23|moe|daily|yes|x' \
             '# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x' > "$RUNNER_TEMP/discover.catalog"

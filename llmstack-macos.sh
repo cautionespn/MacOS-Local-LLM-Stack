@@ -507,8 +507,11 @@ registry_reachable() {
 CAT_REF=""
 
 # Unique family prefixes (text before the colon) from the live catalogue.
+# Always the live file, never CAT_REF: a family whose rows were all
+# rejected or are dead must still be scanned (independent review,
+# 2026-12-14).
 catalog_families() {
-  local f="${CAT_REF:-$CATALOG}"
+  local f="$CATALOG"
   [ -f "$f" ] || return 0
   grep -v '^#' "$f" | grep -v '^$' \
     | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/,"",$2); split($2,a,":"); print a[1]}' \
@@ -651,7 +654,7 @@ _tag_arch() {
 # True if the catalogue already holds a "# REVIEW:" line for tag $1, in
 # either form (all-REVIEW from 3.7 and earlier, or filled from 3.9.0).
 _is_suggested() {
-  awk -F'|' -v t="$1" 'index($0, "# REVIEW: ") == 1 && $2 == t { f = 1 } END { exit !f }' "${CAT_REF:-$CATALOG}"
+  awk -F'|' -v t="$1" 'index($0, "# REVIEW: ") == 1 { x = $2; gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); if (x == t) f = 1 } END { exit !f }' "${CAT_REF:-$CATALOG}"
 }
 
 # MIN_RAM for a SIZE (see MIN_RAM_FIT_PCT), or REVIEW.
@@ -695,7 +698,7 @@ _tag_page_arch() {
 # again (so they can be accepted) instead of skipped. Echoes the count kept.
 _vet_candidates() {
   local fam="$1" out="$2" caps="$3" src="$4" mf ids="" t code id size arch kept=0 cat_tags rev_tags
-  local page_arch arch_note min roles role notes today revet="no" caps_list tags_in rt keys mkey
+  local page_arch arch_note min roles role notes today revet="no" caps_list tags_in rt keys mkey all_rev
   # A family page that can't be read gives "?": daily only, and nothing
   # from this family is accepted live, since its roles may be incomplete.
   if [ "$caps" = "?" ]; then caps=""; caps_list="capabilities unknown"; [ "$src" = "C" ] && src="N"
@@ -704,7 +707,11 @@ _vet_candidates() {
   mf="$(mktemp)"; today="$(date +%Y-%m-%d)"
   tags_in="$(cat)"
   cat_tags="$(catalog_tags | grep -E "^${fam//./[.]}:" || true)"
-  rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "${CAT_REF:-$CATALOG}" | grep -E "^${fam//./[.]}:" || true)"
+  rev_tags="$(sed -n 's/^# REVIEW: [^|]*|\([^|]*\)|.*/\1/p' "${CAT_REF:-$CATALOG}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -E "^${fam//./[.]}:" || true)"
+  # Every pending tag seeds the model keys, even those re-vetted below, so
+  # a pending 27b is accepted and a longer 27b-instruct skipped, not the
+  # reverse (independent review, 2026-12-14).
+  all_rev="$rev_tags"
   if [ "$revet" = "yes" ]; then
     # Pending tags on this run's list are vetted again, so only those that
     # aren't seed the alias IDs (an alias of a pending tag that dropped off
@@ -718,23 +725,23 @@ _vet_candidates() {
   for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
-  # The same tags seed the model keys: a candidate with one of their keys is
-  # another build of a model already present (gemma4:26b-a4b beside
-  # gemma4:26b-a4b-it-qat).
-  keys="$(for t in $cat_tags $rev_tags; do printf '%s\n' "$t"; done | awk "${_AWK_RULES}"'NF { print _key($0) }' || true)"
+  # Model keys, as "key<TAB>tag": a candidate whose key belongs to a
+  # different tag is another build of a model already present
+  # (gemma4:26b-a4b beside gemma4:26b-a4b-it-qat).
+  keys="$(for t in $cat_tags $all_rev; do printf '%s\n' "$t"; done | awk "${_AWK_RULES}"'NF { print _key($0) "\t" $0 }' || true)"
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     t="${fam}:${t}"
     printf '%s\n' "$cat_tags" | grep -xF -- "$t" >/dev/null && continue
     if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
     mkey="$(_model_key "$t")"
-    [ -n "$mkey" ] && printf '%s\n' "$keys" | grep -xF -- "$mkey" >/dev/null && continue
+    [ -n "$mkey" ] && printf '%s\n' "$keys" | awk -F'\t' -v k="$mkey" -v t="$t" '$1 == k && $2 != t { f = 1 } END { exit !f }' && continue
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
     printf '%s' "$ids" | grep -xF -- "$id" >/dev/null && continue
     ids="${ids}${id}"$'\n'
-    keys="${keys}"$'\n'"${mkey}"
+    keys="${keys}"$'\n'"${mkey}"$'\t'"${t}"
     size="$(_manifest_size_gb "$mf")"; [ -n "$size" ] || size="REVIEW"
     min="$(_min_ram_for "$size")"
     arch="$(_tag_arch "${t##*:}")"; arch_note="from tag"
@@ -848,9 +855,11 @@ report_pending_suggestions() {
   n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
   fits="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" '
-    { m = $1; t = $2; s = $3; a = $4; gsub(/[ \t]/, "", m); gsub(/[ \t]/, "", t); gsub(/[ \t]/, "", s); gsub(/[ \t]/, "", a) }
+    { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
     t in seen { next }
-    s ~ /^[0-9]+(\.[0-9]+)?$/ && (s + 0) <= (budget + 0) && (m !~ /^[0-9]+$/ || (m + 0) <= (ram + 0)) \
+    # Only lines --adopt would take (every field filled) can "fit".
+    s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
+      && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
       && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
       seen[t] = 1; out = out (out == "" ? "" : ", ") t " (" s " GB)" }
     END { print out }' || true)"
@@ -868,13 +877,22 @@ report_pending_suggestions() {
   fi
 }
 
+# Copy catalogue $1 to stdout with Last-Updated set to today: the line is
+# replaced, or added first when the file has none, so "set to today" is
+# always true (independent review, 2026-12-14).
+_stamp_last_updated() {
+  awk -v d="$(date +%Y-%m-%d)" '{ l[++n] = $0; if ($0 ~ /^# Last-Updated:/) { l[n] = "# Last-Updated: " d; f = 1 } }
+    END { if (!f) print "# Last-Updated: " d; for (i = 1; i <= n; i++) print l[i] }' "$1"
+}
+
 # Re-vet what the program wrote earlier: copy catalogue $1 to $2, applying
 # the current candidate rules (_AWK_RULES) to
 #  - live rows whose NOTES are still generated ("Auto-added ... Edit
 #    freely."): hosted, a build, another build of a kept row (a row a
 #    person wrote, anywhere; a generated row earlier in the file), or a
 #    role that doesn't fit the coding rule -> "# REJECTED (<reason>): <row>";
-#  - "# REVIEW:" lines: the same tests against the kept live rows -> dropped.
+#  - "# REVIEW:" lines: the same tests against the kept live rows, or a tag
+#    that already has a live row -> dropped.
 # A row whose NOTES a person changed is never touched. Writes
 # "<rejected rows> <dropped lines>" to file $3. Needs no network. Until 3.10.0 nothing
 # re-checked generated rows, so the 3.9.0 rules' mistakes stayed live
@@ -889,7 +907,7 @@ _revet_catalog() {
     # Pass 2: decide each generated row, in file order.
     pass == 2 {
       if (!live($0)) next
-      t = _trimf($2); r = _trimf($5); if (!gen(_trimf($7))) { kept[_fam(t) SUBSEP _key(t)] = t; next }
+      t = _trimf($2); r = _trimf($5); if (!gen(_trimf($7))) { kept[_fam(t) SUBSEP _key(t)] = t; lt[t] = 1; next }
       k = _fam(t) SUBSEP _key(t); why = ""
       if (_hosted(t)) why = "hosted on ollama.com, not local"
       else if (_isbuild(t)) why = "a build, not a separate model"
@@ -897,7 +915,7 @@ _revet_catalog() {
       else if ((k in genk) && genk[k] != t) why = "another build of " genk[k]
       else if (_coding(t) != (r == "coding")) why = "role " r " does not fit this model"
       if (why != "") rej[FNR] = why
-      else { if (!(k in genk)) genk[k] = t; kept[k] = t }
+      else { if (!(k in genk)) genk[k] = t; kept[k] = t; lt[t] = 1 }
       next
     }
     # Pass 3: write it out.
@@ -905,7 +923,7 @@ _revet_catalog() {
       if (FNR in rej) { print "# REJECTED (" rej[FNR] "): " $0; nr++; next }
       if (index($0, "# REVIEW: ") == 1) {
         t = _trimf($2); r = _trimf($5); k = _fam(t) SUBSEP _key(t)
-        if (_hosted(t) || _isbuild(t) || ((k in kept) && kept[k] != t) || (r != "REVIEW" && _coding(t) != (r == "coding"))) { nd++; next }
+        if (_hosted(t) || _isbuild(t) || (t in lt) || ((k in kept) && kept[k] != t) || (r != "REVIEW" && _coding(t) != (r == "coding"))) { nd++; next }
       }
       print
     }
@@ -1045,12 +1063,14 @@ apply_catalog_proposal() {
     warn "No new proposal was built, so nothing was applied."
     return 0
   fi
-  if cmp -s "$CATALOG" "$proposed"; then
+  # Line by line with CRs removed: a missing final newline or CRLF endings
+  # are not a change (independent review, 2026-12-14).
+  if cmp -s <(awk '{ sub(/\r$/, ""); print }' "$CATALOG") <(awk '{ sub(/\r$/, ""); print }' "$proposed"); then
     rm -f "$proposed"
     printf '\nNo changes: the proposal matches your catalogue.\n'
     if confirm "Mark the catalogue as reviewed today (sets Last-Updated)?"; then
       cp "$CATALOG" "${CATALOG}.backup-$(date +%Y%m%d-%H%M%S)"
-      sed "s/^# Last-Updated:.*/# Last-Updated: $(date +%Y-%m-%d)/" "$CATALOG" > "${CATALOG}.dated"
+      _stamp_last_updated "$CATALOG" > "${CATALOG}.dated"
       mv "${CATALOG}.dated" "$CATALOG"
       ok "Last-Updated set to today. Backup kept alongside it."
     else
@@ -1063,7 +1083,7 @@ apply_catalog_proposal() {
   printf '\n'
   if confirm "Replace the live catalogue with this proposal?"; then
     cp "$CATALOG" "${CATALOG}.backup-$(date +%Y%m%d-%H%M%S)"
-    sed "s/^# Last-Updated:.*/# Last-Updated: $(date +%Y-%m-%d)/" "$proposed" > "${proposed}.dated"
+    _stamp_last_updated "$proposed" > "${proposed}.dated"
     mv "${proposed}.dated" "$CATALOG"
     rm -f "$proposed"
     ok "Catalogue updated and Last-Updated set to today. Backup kept alongside it."
@@ -1103,6 +1123,7 @@ adopt_suggestions() {
     fi
     [ -z "$why" ] || refused="${refused}  ${t}: ${why}"$'\n'
   done
+  if [ "$n" -eq 0 ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
   if [ -n "$refused" ]; then
     printf '\n%sNothing was adopted.%s These tags were refused:\n%s' "$C_RED" "$C_RESET" "$refused" >&2
     printf 'Pending suggestions are the "# REVIEW:" lines in %s.\n' "$CATALOG" >&2
@@ -1121,7 +1142,7 @@ adopt_suggestions() {
   diff "$CATALOG" "$new" || true
   if confirm "Adopt ${n} model(s) into the live catalogue?"; then
     cp "$CATALOG" "${CATALOG}.backup-$(date +%Y%m%d-%H%M%S)"
-    sed "s/^# Last-Updated:.*/# Last-Updated: $(date +%Y-%m-%d)/" "$new" > "$CATALOG"
+    _stamp_last_updated "$new" > "$CATALOG"
     rm -f "$new"
     ok "Adopted ${n} model(s); Last-Updated set to today. Backup kept alongside it."
     printf 'Run %s --recommend to see the picks, then --sync-models to pull.\n' "$SCRIPT_NAME"
