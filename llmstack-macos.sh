@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.11.0
+# llmstack-macos.sh  v3.11.1
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -874,7 +874,8 @@ _pending_misfits() {
   sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" -v live="$live" "${_AWK_RULES}"'
     BEGIN { n = split(live, l, " "); for (i = 1; i <= n; i++) lt[l[i]] = 1 }
     {
-      m = _trimf($1); t = _trimf($2); s = _trimf($3); a = _trimf($4); r = _trimf($5)
+      # Whitespace removed from the tag as in the count and _fitting_pending.
+      m = _trimf($1); t = $2; gsub(/[ \t\r]/, "", t); s = _trimf($3); a = _trimf($4); r = _trimf($5)
       if (t == "") next
       unf = !(s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "")
       if (unf) bad[t] = 1
@@ -932,14 +933,14 @@ _misfit_reasons() {
 report_pending_suggestions() {
   local n fits own fams
   [ -f "$CATALOG" ] || return 0
-  n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
+  n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t\r]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
   fits="$(_fitting_pending | awk -F'\t' '{ out = out (out == "" ? "" : ", ") $1 " (" $2 " GB)" } END { print out }' || true)"
   # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
   fams="$(catalog_families | tr '\n' ' ')"
   own="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v fams="$fams" '
     BEGIN { n = split(fams, f, " "); for (i = 1; i <= n; i++) live[f[i]] = 1 }
-    { t = $2; gsub(/[ \t]/, "", t); if (t == "" || (t in s)) next; s[t] = 1; fam = t; sub(/:.*$/, "", fam); if (fam in live) c++ }
+    { t = $2; gsub(/[ \t\r]/, "", t); if (t == "" || (t in s)) next; s[t] = 1; fam = t; sub(/:.*$/, "", fam); if (fam in live) c++ }
     END { print c + 0 }' || true)"
   printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
   if [ -z "$fits" ]; then
