@@ -1256,6 +1256,7 @@ jobs:
           printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 48 | qwen4:35b-a3b | 37.0 | moe | daily | yes | x' > "$c"
           rc=0; out="$(printf 'y\n' | run --adopt qwen4:35b-a3b)" || rc=$?
           [ "$rc" -eq 0 ] && grep -qE '^48 \| qwen4:35b-a3b \|' "$c" || { echo "::error::[adopt] padded line not adopted: $out"; exit 1; }
+          . "$RUNNER_TEMP/simulate.sh"; label="padded adopted row is picked"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$c")"; expect 'daily: +qwen4:35b-a3b$'
           cp "$c" "$RUNNER_TEMP/pad.before"; rc=0; out="$(printf 'y\n' | run --adopt ,)" || rc=$?
           [ "$rc" -eq 1 ] && echo "$out" | grep -q 'adopt needs a tag' && cmp -s "$c" "$RUNNER_TEMP/pad.before" || { echo "::error::[adopt] comma-only value: rc=$rc $out"; exit 1; }
           # A catalogue with no Last-Updated line gets one; one with no final newline is still "No changes".
@@ -1266,6 +1267,18 @@ jobs:
           printf '<a href="/library/qwen3.6:latest">\n' > "$pages/qwen3.6.tags.html"; export FAKE_LIVE="llama3.3:70b qwen3.6:35b-a3b"
           out="$(printf 'n\n' | run --refresh-catalog-apply)"
           echo "$out" | grep -q 'No changes: the proposal matches your catalogue\.' || { echo "::error::[empty diff] missing final newline counted as a change"; echo "$out"; exit 1; }
+          # Second round: two pending builds of one model don't block each other; a padded pending line is removed on accept.
+          printf '%s\n' '# Last-Updated: 2026-01-01' '16|qwen3.6:9b|6.6|dense|daily|yes|x' '# REVIEW: 24|qwen3.6:27b|17.8|dense|daily|yes|p' \
+            '# REVIEW: 24|qwen3.6:27b-instruct|17.9|dense|daily|yes|p' '# REVIEW: 4 | qwen3.6:14b | 9.0 | dense | daily | yes | padded' > "$c"
+          printf '<a href="/library/qwen3.6:27b">\n<a href="/library/qwen3.6:27b-instruct">\n<a href="/library/qwen3.6:14b">\n' > "$pages/qwen3.6.tags.html"
+          export FAKE_LIVE="llama3.3:70b qwen3.6:9b qwen3.6:27b qwen3.6:27b-instruct qwen3.6:14b"
+          out="$(run --refresh-catalog --accept-new)"; p="$c.proposed"; cat -n "$p"
+          grep -qE '^[0-9]+\|qwen3\.6:27b\|' "$p" || { echo "::error::[keys] neither pending build accepted"; exit 1; }
+          if grep -qE '^[0-9]+\|qwen3\.6:27b-instruct\|' "$p"; then echo "::error::[keys] both builds live"; exit 1; fi
+          grep -qE '^[0-9]+\|qwen3\.6:14b\|' "$p" || { echo "::error::[accept] padded pending tag not accepted"; exit 1; }
+          if grep -q '^# REVIEW: .*qwen3\.6:14b' "$p"; then echo "::error::[accept] padded REVIEW line kept for an accepted tag"; exit 1; fi
+          mv "$p" "$c"; out="$(run --refresh-catalog --accept-new)"
+          if grep -q 'qwen3\.6:27b-instruct' "$c.proposed"; then echo "::error::[keys] the other build's REVIEW line survived"; exit 1; fi
           echo "ok   review cases"
 
       - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'

@@ -725,8 +725,9 @@ _vet_candidates() {
   for t in $cat_tags $rev_tags; do
     if [ "$(_fetch_manifest "$t" "$mf")" = "200" ]; then ids="${ids}$(_sha256 "$mf" | cut -c1-12)"$'\n'; fi
   done
-  # Model keys, as "key<TAB>tag": a candidate whose key belongs to a
-  # different tag is another build of a model already present
+  # Model keys, as "key<TAB>tag", first in catalogue order holding a key: a
+  # candidate whose key is held by a different tag is another build of a
+  # model already present
   # (gemma4:26b-a4b beside gemma4:26b-a4b-it-qat).
   keys="$(for t in $cat_tags $all_rev; do printf '%s\n' "$t"; done | awk "${_AWK_RULES}"'NF { print _key($0) "\t" $0 }' || true)"
   while IFS= read -r t; do
@@ -735,7 +736,7 @@ _vet_candidates() {
     printf '%s\n' "$cat_tags" | grep -xF -- "$t" >/dev/null && continue
     if [ "$revet" != "yes" ] && _is_suggested "$t"; then continue; fi
     mkey="$(_model_key "$t")"
-    [ -n "$mkey" ] && printf '%s\n' "$keys" | awk -F'\t' -v k="$mkey" -v t="$t" '$1 == k && $2 != t { f = 1 } END { exit !f }' && continue
+    [ -n "$mkey" ] && printf '%s\n' "$keys" | awk -F'\t' -v k="$mkey" -v t="$t" '!($1 in m) { m[$1] = $2 } END { exit !((k in m) && m[k] != t) }' && continue
     code="$(_fetch_manifest "$t" "$mf")"
     [ "$code" = "200" ] || continue
     id="$(_sha256 "$mf" | cut -c1-12)"
@@ -1018,7 +1019,7 @@ build_catalog_proposal() {
     filtered="$(mktemp)"
     # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
     awk -F'|' -v list="$(printf '%s' "$accepted" | tr '\n' ' ')" 'BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") acc[a[i]] = 1 }
-      index($0, "# REVIEW: ") == 1 && ($2 in acc) { next } { print }' "$tmp" > "$filtered"
+      index($0, "# REVIEW: ") == 1 { x = $2; gsub(/^[ \t\r]+|[ \t\r]+$/, "", x); if (x in acc) next } { print }' "$tmp" > "$filtered"
     mv "$filtered" "$tmp"
     printf '%s\n' "$acc_hdr" >> "$tmp"
     while IFS='|' read -r src cmin ctag csize carch crole cver cnotes; do
@@ -1287,6 +1288,9 @@ best_for_role() {
     /^[[:space:]]*#/ { next }
     /^[[:space:]]*$/ { next }
     {
+      # A row adopted from a padded "# REVIEW:" line keeps its padding.
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", $1)
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", $3)
       gsub(/^[ \t]+|[ \t]+$/, "", $2)
       gsub(/^[ \t]+|[ \t]+$/, "", $4)
       gsub(/^[ \t]+|[ \t]+$/, "", $5)
