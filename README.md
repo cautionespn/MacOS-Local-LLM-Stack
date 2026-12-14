@@ -892,6 +892,10 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 
 ## Changelog
 
+### v3.11.2
+
+- **`--sync-models` understands manifest lists.** The registry now serves some models as several builds (GGUF for llama.cpp, MLX safetensors), and Ollama pulls the one that suits the machine. A model pulled as its MLX build no longer shows as `outdated` after every update; any build in the list counts as current.
+
 ### v3.11.1
 
 - When no waiting suggestion fits this Mac, `--recommend` and `--sync-models` say so and why (needs more memory, over the model budget, dense and over the dense cap, not filled in, or can't be adopted), and no longer suggest `--adopt`, which would only add rows that are never picked.

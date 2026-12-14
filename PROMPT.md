@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.1)
+# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.2)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -22,7 +22,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/MacOS-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 3.11.1 (2026-12-14), tag `3.11.1` |
+| Current version | 3.11.2 (2026-12-14), tag `3.11.2` |
 | Catalogue generation | 3.4.0 |
 | Verified on | deepthought, an M4 Pro with 64 GB (real install, sync, outdated-build check); CI on Ubuntu with simulated hardware; a conditional macOS-runner job |
 
@@ -121,7 +121,7 @@ Install Homebrew, `python@3.11` and a container runtime only as needed. Prefer p
 
 **Mode rules.**
 - **`--help`** is comprehensive: synopsis, every mode and option, components, file layout, ports, startup behaviour *and its limits*, the security note, requirements, post-install steps, exit status and examples.
-- **`--version`** prints `llmstack-macos.sh v3.11.1` and exits 0.
+- **`--version`** prints `llmstack-macos.sh v3.11.2` and exits 0.
 - **`--recommend` and `--status`** are read-only. `--recommend` ends by pointing at `--sync-models`, and notes a catalogue whose generation predates the built-in one.
 - **`--uninstall`** confirms **each artifact separately**:
   - Every prompt defaults to no, and bare Enter skips.
@@ -165,9 +165,13 @@ This mode brings installed models in line with the current picks. **The safety p
 
    The state is one of:
    - `not installed`
-   - `current`: the `ollama list` ID equals the first 12 hex characters of the SHA-256 of the manifest the registry serves for the tag.
-   - `outdated`: the two differ.
-   - `unchecked`: the registry was unreachable or the manifest could not be fetched.
+   - `current`: the `ollama list` ID matches what the registry serves for the tag, asked with `Accept: application/vnd.ollama.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json`:
+     - a **single manifest**: the ID equals the first 12 hex characters of its SHA-256;
+     - a **manifest list** (media type `application/vnd.ollama.manifest.list.v2+json`, one entry per build, such as GGUF for llama.cpp and MLX safetensors): the ID equals the first 12 hex characters of **any** entry's digest. Ollama pulls one entry, chosen by platform and version, and its ID is that entry's digest; any entry is a current build of the tag.
+   - `outdated`: no match.
+   - `unchecked`: the registry was unreachable, the manifest could not be fetched, or a list had no entry digests.
+
+   Before macOS 3.11.2 and Ubuntu and Windows 1.5.2 the check asked for the Docker manifest only. For a tag the registry also serves as a list, that is the GGUF entry, so an MLX pull was always `outdated` and its update downloaded nothing (deepthought, LLM-019 to LLM-021, 2026-12-14: Ollama 0.40.22 pulled `qwen4:35b-a3b` as MLX, ID `8669a5d169d3`, the list's second entry). Registry probes and the refresh's alias IDs still ask for the Docker manifest only.
 
    If no role has a pick, warn "Nothing in the catalogue fits this machine, so there is nothing to sync." and exit 0, before any registry check.
 
@@ -689,6 +693,7 @@ The README must cover:
   - a missing marker is replaced only on yes, with a backup
   - an older generation is offered and the current one is not
   - an outdated pick is offered for update and a current one is not
+  - **3.11.2:** with the registry serving a manifest list, an installed MLX entry and an installed GGUF entry are both `current`, an ID matching no entry is `outdated`, and a tag served as a single manifest is judged as before
   - a failed update blocks removals
   - an unreachable registry marks picks `unchecked`
   - a disk shortfall stops before any pull
@@ -769,6 +774,7 @@ The `--recommend` notes per tier:
 
 | Version | Change |
 |---|---|
+| 3.11.2 | `--sync-models` understands manifest lists: a model Ollama pulled as its MLX build no longer shows as outdated after every update (deepthought, 2026-12-14) |
 | 3.11.1 | When no pending suggestion fits this machine, the report says so and why, and no longer suggests `--adopt` (deepthought, 2026-12-14) |
 | 3.11.0 | `--adopt-fitting` adopts every pending suggestion that could be picked on this machine in one confirmed step; `--adopt` and `--adopt-fitting` print which picks changed; the pending report mentions `--adopt-fitting` (Chris, 2026-12-14) |
 | 3.10.0 | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `--adopt <tag>` makes named suggestions live (the way a `--discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |

@@ -357,7 +357,8 @@ jobs:
               echo "NAME                      ID              SIZE      MODIFIED"
               for m in ${FAKE_OLLAMA_MODELS:-}; do
                 n="$m"; case "$n" in *:*) ;; *) n="$n:latest" ;; esac
-                rev=v1; case " ${FAKE_STALE:-} " in *" $n "*) rev=old ;; esac
+                rev=v1; case " ${FAKE_MLX:-} " in *" $n "*) rev=mlx ;; esac
+                case " ${FAKE_STALE:-} " in *" $n "*) rev=old ;; esac
                 id="$(printf 'manifest:%s:%s' "$n" "$rev" | sha256sum | cut -c1-12)"
                 echo "$m    $id    4.1 GB    2 weeks ago"
               done ;;
@@ -409,8 +410,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fakecurl"
           cat > "$RUNNER_TEMP/fakecurl/curl" <<'EOF'
           #!/bin/bash
-          url=""; out=""; prev=""; wfmt=""
-          for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-w" ] && wfmt="$a"; prev="$a"; done
+          url=""; out=""; prev=""; wfmt=""; hdr=""
+          for a in "$@"; do case "$a" in http*) url="$a" ;; esac; [ "$prev" = "-o" ] && out="$a"; [ "$prev" = "-w" ] && wfmt="$a"; [ "$prev" = "-H" ] && hdr="$a"; prev="$a"; done
           [ -z "${FAKE_REG_DOWN:-}" ] || exit 7
           # ollama.com pages: tags pages and library?sort=newest from FAKE_PAGES.
           case "$url" in
@@ -439,6 +440,14 @@ jobs:
               printf '{"m":"%s","config":{"size":500},"layers":[{"size":%s}]}' "$canon" "$size" > "$out"
               printf '200'; exit 0
             fi
+            # A tag in FAKE_LISTS is served as a manifest list when Ollama's list type
+            # is accepted: entries "manifest:<tag>:v1" (gguf) and "manifest:<tag>:mlx".
+            case "$hdr" in *manifest.list*)
+              case " ${FAKE_LISTS:-} " in *" $tag "*)
+                g="$(printf 'manifest:%s:v1' "$tag" | sha256sum | cut -c1-64)"; x="$(printf 'manifest:%s:mlx' "$tag" | sha256sum | cut -c1-64)"
+                printf '{"schemaVersion":2,"mediaType":"application/vnd.ollama.manifest.list.v2+json","manifests":[{"digest":"sha256:%s","runner":"llamacpp"},{"digest":"sha256:%s","runner":"mlx"}]}' "$g" "$x" > "$out"; exit 0 ;;
+              esac ;;
+            esac
             printf 'manifest:%s:v1' "$tag" > "$out"; exit 0
           fi
           case "$url" in
@@ -786,6 +795,23 @@ jobs:
           printf '%s\n' "$out" | awk '/^  Updated:/ { getline; print }' | grep -q 'qwen3\.6:35b-a3b' \
             || { echo "FAIL: update not listed under Updated"; exit 1; }
           echo "ok   [$label] listed under Updated"
+
+      - name: 'Sync 3.11.2: with a manifest list, any entry is current and no entry is outdated'
+        run: |
+          . "$RUNNER_TEMP/simulate.sh"
+          label="sync manifest list"
+          # qwen3.6 pulled as the list's MLX entry, qwen3.8 as its GGUF entry: both current.
+          export FAKE_OLLAMA_MODELS="qwen3.6:35b-a3b qwen3.8:27b" FAKE_LISTS="qwen3.6:35b-a3b qwen3.8:27b" FAKE_MLX="qwen3.6:35b-a3b"
+          sync 'Apple M4 Pro' 12 64 'n n n n'
+          [ "$SYNC_RC" -eq 0 ] || { echo "FAIL: exit $SYNC_RC"; exit 1; }
+          expect 'qwen3\.6:35b-a3b .* current'; expect 'qwen3\.8:27b .* current'; reject 'Update '
+          not_called 'pull qwen3.6:35b-a3b'
+          label="sync manifest list, no entry matches"
+          # qwen3.6's ID matches no entry; qwen3.8 has an MLX-style ID but is a single manifest.
+          export FAKE_LISTS="qwen3.6:35b-a3b" FAKE_STALE="qwen3.6:35b-a3b" FAKE_MLX="qwen3.8:27b"
+          sync 'Apple M4 Pro' 12 64 'n n n n'
+          [ "$SYNC_RC" -eq 0 ] || { echo "FAIL: exit $SYNC_RC"; exit 1; }
+          expect 'qwen3\.6:35b-a3b .* outdated'; expect 'Update qwen3\.6:35b-a3b'; expect 'qwen3\.8:27b .* outdated'
 
       - name: 'Sync: a failed update blocks every removal'
         run: |
