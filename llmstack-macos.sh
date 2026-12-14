@@ -721,7 +721,7 @@ _vet_candidates() {
   # The same tags seed the model keys: a candidate with one of their keys is
   # another build of a model already present (gemma4:26b-a4b beside
   # gemma4:26b-a4b-it-qat).
-  keys="$(printf '%s\n' $cat_tags $rev_tags | awk "${_AWK_RULES}"'NF { print _key($0) }' || true)"
+  keys="$(for t in $cat_tags $rev_tags; do printf '%s\n' "$t"; done | awk "${_AWK_RULES}"'NF { print _key($0) }' || true)"
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     t="${fam}:${t}"
