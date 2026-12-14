@@ -845,7 +845,7 @@ collect_candidates() {
 # "<tag><TAB><size><TAB><arch>". Feeds the report's "Would fit" and
 # --adopt-fitting, so both always name the same tags.
 _fitting_pending() {
-  local line t
+  local t sz ar
   sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" "${_AWK_RULES}"'
     { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
     t in seen || _hosted(t) || _isbuild(t) { next }
@@ -853,12 +853,11 @@ _fitting_pending() {
     s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
       && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
       && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
-      seen[t] = 1; print t "\t" s "\t" a }' | while IFS= read -r line; do
+      seen[t] = 1; print t "\t" s "\t" a }' | while IFS=$'\t' read -r t sz ar; do
     # Leave out anything --adopt would refuse (live, unfilled line), so
     # "Would fit" and --adopt-fitting name the same tags (independent
     # review, 2026-12-14).
-    t="${line%%$'\t'*}"
-    [ -n "$(_adopt_refusal "$t")" ] || printf '%s\n' "$line"
+    [ -n "$(_adopt_refusal "$t")" ] || printf '%s\t%s\t%s\n' "$t" "$sz" "$ar"
   done || true
 }
 
@@ -2502,12 +2501,15 @@ start_searxng_container() {
 # The adopt modes refuse to be combined with another mode (or each other):
 # the last mode would otherwise win and silently drop a list of named tags
 # (independent review, 2026-12-14). Other combinations keep last-wins.
-_modes_seen=""; _n_modes=0; _adopting="no"
+_modes_seen=""; _n_modes=0; _adopting="no"; _skip="no"
 for _a in "$@"; do
+  # An option's value is never a mode (--model --status names a tag).
+  if [ "$_skip" = "yes" ]; then _skip="no"; continue; fi
+  case "$_a" in --adopt|--model|--searxng-url|--searxng-port|--webui-port) _skip="yes" ;; esac
   case "$_a" in
-    --install|--update|--upgrade|--status|--recommend|--sync-models|--uninstall|--check-models|--refresh-catalog|--refresh-catalog-apply|--adopt|--adopt-fitting)
+    --install|--update|--upgrade|--status|--recommend|--sync-models|--uninstall|--check-models|--refresh-catalog|--refresh-catalog-apply|--adopt|--adopt-fitting|--help|-h|--version)
       case "$_a" in --adopt|--adopt-fitting) _adopting="yes" ;; esac
-      case "$_a" in --upgrade) _a="--update" ;; esac
+      case "$_a" in --upgrade) _a="--update" ;; -h) _a="--help" ;; esac
       case " $_modes_seen " in *" $_a "*) ;; *) _modes_seen="$_modes_seen $_a"; _n_modes=$((_n_modes+1)) ;; esac ;;
   esac
 done

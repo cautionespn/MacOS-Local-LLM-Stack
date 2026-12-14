@@ -1330,6 +1330,8 @@ jobs:
           run y --adopt part:9b-a1b --adopt-fitting; [ "$RC" -eq 1 ] || { echo "::error::[modes] adopt + adopt-fitting exit $RC"; exit 1; }; has 'Choose one mode'
           run y --adopt-fitting --recommend; [ "$RC" -eq 1 ] || { echo "::error::[modes] adopt-fitting + recommend exit $RC"; exit 1; }
           cmp -s "$c" "$RUNNER_TEMP/fit.combo" || { echo "::error::[modes] catalogue changed"; exit 1; }
+          run y --adopt-fitting --version; [ "$RC" -eq 1 ] || { echo "::error::[modes] adopt-fitting + version exit $RC"; exit 1; }
+          run y --model --status --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[modes] an option value was counted as a mode: $RC"; exit 1; }
           echo "ok   --adopt-fitting"
 
       - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'
@@ -1650,6 +1652,20 @@ jobs:
           echo "$out"; [ "$rc" -eq 0 ] || { echo "::error::--adopt exited $rc under macOS tools"; exit 1; }
           grep -qx "48|qwen4:35b-a3b|37.0|moe|vision|yes|$g" "$c" || { echo "::error::--adopt rows not live"; cat -n "$c"; exit 1; }
           echo "ok   re-vetting and --adopt work under macOS awk, sed and sort"
+          # 3.11.0: the pending report's "Would fit" and --adopt-fitting under macOS's own bash 3.2 and awk
+          # (the tab splitting and the refusal filter). Sized for the runner's ~7 GB.
+          printf '%s\n' '# Last-Updated: 2026-01-01' '4|granite4.2:3b|2.2|dense|light|yes|light' \
+            "# REVIEW: 4|small:2b-a1b|1.5|moe|daily|yes|$g" "# REVIEW: 4|granite4.2:3b|2.2|dense|daily|yes|$g" \
+            "# REVIEW: 4|part:2b-a1b|1.4|moe|daily|yes|$g" '# REVIEW: REVIEW|part:2b-a1b|1.4|moe|vision|yes|x' > "$c"
+          out="$(HOME="$h" ./llmstack-macos.sh --recommend 2>&1)"; echo "$out"
+          echo "$out" | grep -qx '  Would fit this machine: small:2b-a1b (1.5 GB)' || { echo "::error::Would fit wrong under macOS tools"; exit 1; }
+          echo "$out" | grep -q 'To adopt every one that would fit: run llmstack-macos.sh --adopt-fitting\.' || { echo "::error::adopt-fitting hint missing"; exit 1; }
+          rc=0; out="$(printf 'y\n' | HOME="$h" ./llmstack-macos.sh --adopt-fitting 2>&1)" || rc=$?; echo "$out"
+          [ "$rc" -eq 0 ] || { echo "::error::--adopt-fitting exited $rc under macOS tools"; exit 1; }
+          echo "$out" | grep -qx '  small:2b-a1b (1.5 GB, moe, daily)' || { echo "::error::adopt-fitting list wrong"; exit 1; }
+          grep -qx "4|small:2b-a1b|1.5|moe|daily|yes|$g" "$c" || { echo "::error::adopt-fitting row not live"; cat -n "$c"; exit 1; }
+          echo "$out" | grep -q '^Picks on this machine:' || { echo "::error::no pick changes printed"; exit 1; }
+          echo "ok   Would fit and --adopt-fitting under macOS bash 3.2, awk, sed and sort"
 
       - name: 'Catalogue written and valid on macOS'
         run: |
