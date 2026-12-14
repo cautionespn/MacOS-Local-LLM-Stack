@@ -841,9 +841,11 @@ collect_candidates() {
 }
 
 # Distinct pending tags with a line that passes a pick's gates on this
-# machine, in catalogue order, as "<tag><TAB><size><TAB><arch>". Feeds the
-# report's "Would fit" and --adopt-fitting.
+# machine and that --adopt would accept, in catalogue order, as
+# "<tag><TAB><size><TAB><arch>". Feeds the report's "Would fit" and
+# --adopt-fitting, so both always name the same tags.
 _fitting_pending() {
+  local line t
   sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" "${_AWK_RULES}"'
     { m = $1; t = $2; s = $3; a = $4; r = $5; gsub(/[ \t\r]/, "", m); gsub(/[ \t\r]/, "", t); gsub(/[ \t\r]/, "", s); gsub(/[ \t\r]/, "", a); gsub(/[ \t\r]/, "", r) }
     t in seen || _hosted(t) || _isbuild(t) { next }
@@ -851,7 +853,13 @@ _fitting_pending() {
     s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "" \
       && (s + 0) <= (budget + 0) && (m + 0) <= (ram + 0) \
       && (a != "dense" || cap == "" || (s + 0) <= (cap + 0)) {
-      seen[t] = 1; print t "\t" s "\t" a }' || true
+      seen[t] = 1; print t "\t" s "\t" a }' | while IFS= read -r line; do
+    # Leave out anything --adopt would refuse (live, unfilled line), so
+    # "Would fit" and --adopt-fitting name the same tags (independent
+    # review, 2026-12-14).
+    t="${line%%$'\t'*}"
+    [ -n "$(_adopt_refusal "$t")" ] || printf '%s\n' "$line"
+  done || true
 }
 
 # Pending suggestions: --recommend and --sync-models print how many tags
@@ -1206,7 +1214,6 @@ adopt_fitting() {
   local t size arch roles tags="" n=0 list=""
   while IFS=$'\t' read -r t size arch; do
     [ -n "$t" ] || continue
-    [ -z "$(_adopt_refusal "$t")" ] || continue
     roles="$(awk -F'|' -v t="$t" "${_AWK_RULES}"'index($0, "# REVIEW: ") == 1 && _trimf($2) == t {
       r = _trimf($5); if (!(r in s)) { s[r] = 1; o = o (o == "" ? "" : ", ") r } } END { print o }' "$CATALOG")"
     list="${list}  ${t} (${size} GB, ${arch}, ${roles})"$'\n'; tags="${tags} ${t}"; n=$((n+1))
@@ -2492,6 +2499,21 @@ start_searxng_container() {
 # ===========================================================================
 # ARGUMENT PARSING
 # ===========================================================================
+# The adopt modes refuse to be combined with another mode (or each other):
+# the last mode would otherwise win and silently drop a list of named tags
+# (independent review, 2026-12-14). Other combinations keep last-wins.
+_modes_seen=""; _n_modes=0; _adopting="no"
+for _a in "$@"; do
+  case "$_a" in
+    --install|--update|--upgrade|--status|--recommend|--sync-models|--uninstall|--check-models|--refresh-catalog|--refresh-catalog-apply|--adopt|--adopt-fitting)
+      case "$_a" in --adopt|--adopt-fitting) _adopting="yes" ;; esac
+      case "$_a" in --upgrade) _a="--update" ;; esac
+      case " $_modes_seen " in *" $_a "*) ;; *) _modes_seen="$_modes_seen $_a"; _n_modes=$((_n_modes+1)) ;; esac ;;
+  esac
+done
+if [ "$_adopting" = "yes" ] && [ "$_n_modes" -gt 1 ]; then
+  error "Choose one mode, not:${_modes_seen}"
+fi
 MODE="install"
 CLI_SEARXNG_URL="" CLI_SEARXNG_PORT="" CLI_WEBUI_PORT=""
 while [ $# -gt 0 ]; do

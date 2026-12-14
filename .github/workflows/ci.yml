@@ -1293,14 +1293,18 @@ jobs:
             "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|vision|yes|$g" "# REVIEW: 48|qwen4:35b-a3b|37.0|moe|reasoning|yes|$g" \
             "# REVIEW: 48|bigdense:27b|29.6|dense|daily|yes|$g" '# REVIEW: REVIEW|unfilled:9b|5.0|REVIEW|REVIEW|yes|x' \
             "# REVIEW: 4|kimi-k3:cloud|0.1|dense|daily|yes|$g" "# REVIEW: 192|huge:200b-a10b|120.0|moe|daily|yes|$g" \
-            "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" > "$c"
+            "# REVIEW: 8|small:8b-a1b|5.0|moe|coding|yes|$g" "# REVIEW: 32|qwen3.6:35b-a3b|23|moe|vision|yes|$g" \
+            "# REVIEW: 16|part:9b-a1b|6.0|moe|daily|yes|$g" '# REVIEW: REVIEW|part:9b-a1b|6.0|moe|vision|yes|x' > "$c"
           cp "$c" "$RUNNER_TEMP/fit.before"
           run() { RC=0; out="$(printf '%s\n' "$1" | HOME="$h" PATH="$RUNNER_TEMP/fakebin:$PATH" FAKE_CHIP='Apple M4 Pro' FAKE_NCPU=12 FAKE_RAM_GB=64 FAKE_DISK_GB=500 ./llmstack-macos.sh "${@:2}" 2>&1)" || RC=$?; echo "$out"; }
           has() { echo "$out" | grep -qE -- "$1" || { echo "::error::[fitting] expected /$1/"; exit 1; }; echo "ok   /$1/"; }
           run n --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[fitting] no: exit $RC"; exit 1; }
           has '^These 2 model\(s\) fit this machine:$'
           has '^  qwen4:35b-a3b \(37\.0 GB, moe, daily, vision, reasoning\)$'; has '^  small:8b-a1b \(5\.0 GB, moe, coding\)$'
-          if echo "$out" | grep -qE 'bigdense|unfilled|kimi|huge|^  qwen3\.6:35b-a3b \('; then echo "::error::[fitting] listed a tag that does not fit or would be refused"; exit 1; fi
+          # Review: "Would fit" and --adopt-fitting name the same tags; a live or partly unfilled tag is in neither.
+          run n --recommend; if echo "$out" | grep 'Would fit this machine' | grep -qE 'part:9b|qwen3\.6:35b-a3b'; then echo "::error::[fitting] Would fit lists a tag --adopt refuses"; exit 1; fi
+          run n --adopt-fitting
+          if echo "$out" | grep -qE 'bigdense|unfilled|kimi|huge|part:9b|^  qwen3\.6:35b-a3b \('; then echo "::error::[fitting] listed a tag that does not fit or would be refused"; exit 1; fi
           cmp -s "$c" "$RUNNER_TEMP/fit.before" || { echo "::error::[fitting] changed on no"; exit 1; }
           run y --adopt-fitting; [ "$RC" -eq 0 ] || { echo "::error::[fitting] yes: exit $RC"; exit 1; }
           cat -n "$c"; d="$(date +%Y-%m-%d)"
@@ -1310,6 +1314,8 @@ jobs:
           for t in bigdense:27b unfilled:9b kimi-k3:cloud huge:200b-a10b; do grep -q "^# REVIEW: [^|]*|$t|" "$c" || { echo "::error::[fitting] $t should still be pending"; exit 1; }; done
           has '^  daily: +qwen3\.6:35b-a3b -> qwen4:35b-a3b$'; has '^  coding: +\(none\) -> small:8b-a1b$'; has '^  light: +granite4\.2:3b \(unchanged\)$'
           has 'Run llmstack-macos\.sh --sync-models to pull the new picks\.'
+          grep -qx "# Last-Updated: $d" "$c" || { echo "::error::[fitting] Last-Updated not set"; exit 1; }
+          ls "$c".backup-* >/dev/null 2>&1 || { echo "::error::[fitting] no backup"; exit 1; }
           cp "$c" "$RUNNER_TEMP/fit.after"
           # The report's "Would fit" leaves out what --adopt refuses (kimi-k3:cloud is still pending and within budget).
           run n --recommend; if echo "$out" | grep 'Would fit this machine' | grep -q 'kimi'; then echo "::error::[fitting] Would fit lists a hosted tag"; exit 1; fi
@@ -1319,6 +1325,11 @@ jobs:
           # --adopt of a model that changes no pick says so.
           printf '%s\n' "# REVIEW: 16|tiny:3b|2.0|dense|light|yes|$g" >> "$c"
           run y --adopt tiny:3b; has '^No pick changed\.$'
+          # The adopt modes refuse to be combined with another mode (review): last-wins would drop named tags.
+          cp "$c" "$RUNNER_TEMP/fit.combo"
+          run y --adopt part:9b-a1b --adopt-fitting; [ "$RC" -eq 1 ] || { echo "::error::[modes] adopt + adopt-fitting exit $RC"; exit 1; }; has 'Choose one mode'
+          run y --adopt-fitting --recommend; [ "$RC" -eq 1 ] || { echo "::error::[modes] adopt-fitting + recommend exit $RC"; exit 1; }
+          cmp -s "$c" "$RUNNER_TEMP/fit.combo" || { echo "::error::[modes] catalogue changed"; exit 1; }
           echo "ok   --adopt-fitting"
 
       - name: 'Pending suggestions: --recommend and --sync-models report them, fits within budget'
@@ -1339,7 +1350,8 @@ jobs:
           label="recommend pending"; out="$(simulate 'Apple M4 Pro' 12 64 '' "$cat")"
           expect '^7 suggested model\(s\) in the catalogue await review \(# REVIEW: lines\)\. They are never picked until reviewed\.$'
           # 3.10.0: a dense row over the chip's dense cap (22.2 GB on an M4 Pro) can't be picked, so it doesn't "fit".
-          expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\), qwen3\.6:27b \(17\.8 GB\)$'
+          # 3.11.0: qwen3.6:27b has an unfilled line, so --adopt refuses it and it doesn't "fit" either.
+          expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\)$'
           expect '^  To adopt one: run llmstack-macos\.sh --adopt <tag>, or delete the leading "# REVIEW: " from its rows in .*models\.catalog\.$'
           expect '^  3 of them are from families already in your catalogue: llmstack-macos\.sh --refresh-catalog-apply --accept-new adopts those\.$'
           reject 'To adopt them: run .*--accept-new'
@@ -1353,7 +1365,7 @@ jobs:
           label="sync pending"; export FAKE_LIVE="llama3.3:70b"
           sync 'Apple M4 Pro' 12 64 'n n n n n n n n' "$cat"
           [ "$SYNC_RC" -eq 0 ] || { echo "::error::[sync pending] exit $SYNC_RC"; exit 1; }
-          expect '^7 suggested model'; expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\), qwen3\.6:27b \(17\.8 GB\)$'
+          expect '^7 suggested model'; expect '^  Would fit this machine: qwen3\.5:9b-x \(6\.6 GB\)$'
           label="discover finds only"
           printf '%s\n' '# Last-Updated: 2026-01-01' '# Catalogue-Generation: 3.4.0' '32|qwen3.6:35b-a3b|23|moe|daily|yes|x' \
             '# REVIEW: 48|qwen4:35b-a3b|37.0|moe|daily|yes|x' > "$RUNNER_TEMP/discover.catalog"
