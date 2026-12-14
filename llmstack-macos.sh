@@ -2410,7 +2410,7 @@ while [ $# -gt 0 ]; do
     --discover)     DISCOVER="yes" ;;
     --accept-new)   ACCEPT_NEW="yes" ;;
     --adopt)
-      [ $# -ge 2 ] && [ -n "$2" ] || error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"
+      if [ $# -lt 2 ] || [ -z "$2" ]; then error "--adopt needs a tag, e.g. --adopt qwen4:35b-a3b"; fi
       MODE="adopt"; ADOPT_TAGS="${ADOPT_TAGS} $(printf '%s' "$2" | tr ',' ' ')"
       shift ;;
     --searxng-url)
