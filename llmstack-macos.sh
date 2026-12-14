@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# llmstack-macos.sh  v3.11.0
+# llmstack-macos.sh  v3.11.1
 #
 # A self-contained, private LLM stack for macOS on Apple Silicon.
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="3.11.0"
+SCRIPT_VERSION="3.11.1"
 CATALOG_DATE="2026-09-30"
 # The script version in which the built-in catalogue rows last changed.
 # Written into every built-in catalogue; --sync-models offers to replace a
@@ -861,6 +861,65 @@ _fitting_pending() {
   done || true
 }
 
+# Why no pending tag fits this machine: one reason per distinct tag, the
+# first that applies, printed as five counts "<refused> <unfilled> <ram>
+# <budget> <dense>" (registry block, "When none fits"). Unfilled is judged
+# over all of a tag's lines, as for "Would fit"; the gates on its first
+# line. Until 3.11.1 / 1.5.1 the report offered --adopt here and the
+# --adopt-fitting that followed found nothing (deepthought, 2026-12-14).
+_pending_misfits() {
+  local live
+  # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
+  live="$(catalog_tags | tr '\n' ' ')"
+  sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v budget="$SYS_USABLE_GB" -v ram="$SYS_RAM_GB" -v cap="${SYS_DENSE_CAP_GB:-}" -v live="$live" "${_AWK_RULES}"'
+    BEGIN { n = split(live, l, " "); for (i = 1; i <= n; i++) lt[l[i]] = 1 }
+    {
+      # Whitespace removed from the tag as in the count and _fitting_pending.
+      m = _trimf($1); t = $2; gsub(/[ \t\r]/, "", t); s = _trimf($3); a = _trimf($4); r = _trimf($5)
+      if (t == "") next
+      unf = !(s ~ /^[0-9]+(\.[0-9]+)?$/ && m ~ /^[0-9]+$/ && (a == "moe" || a == "dense") && r != "REVIEW" && r != "")
+      if (unf) bad[t] = 1
+      if (t in first) next
+      first[t] = 1; ord[++k] = t
+      if (unf) g[t] = 1
+      else if ((m + 0) > (ram + 0)) g[t] = 3
+      else if ((s + 0) > (budget + 0)) g[t] = 4
+      else if (a == "dense" && cap != "" && (s + 0) > (cap + 0)) g[t] = 5
+      else g[t] = 1
+    }
+    END {
+      for (i = 1; i <= k; i++) {
+        t = ord[i]
+        if (_hosted(t) || _isbuild(t) || (t in lt)) w = 1
+        else if (t in bad) w = 2
+        else w = g[t]
+        c[w]++
+      }
+      print c[1] + 0, c[2] + 0, c[3] + 0, c[4] + 0, c[5] + 0
+    }' || true
+}
+
+# The reasons of _pending_misfits as text: "2 need more memory, 1 is dense
+# and over the dense cap", in the counts' order, singular for a count of 1.
+_misfit_reasons() {
+  local counts c i=0 one many out=""
+  counts="$(_pending_misfits)"
+  for c in $counts; do
+    i=$((i + 1))
+    [ "${c:-0}" -gt 0 ] || continue
+    case $i in
+      1) one="can't be adopted"; many="can't be adopted" ;;
+      2) one="is not filled in"; many="are not filled in" ;;
+      3) one="needs more memory"; many="need more memory" ;;
+      4) one="is over the model budget"; many="are over the model budget" ;;
+      *) one="is dense and over the dense cap"; many="are dense and over the dense cap" ;;
+    esac
+    [ "$c" -eq 1 ] || one="$many"
+    out="${out:+$out, }$c $one"
+  done
+  printf '%s' "$out"
+}
+
 # Pending suggestions: --recommend and --sync-models print how many tags
 # wait as "# REVIEW:" lines and which would fit this machine. Before 3.8.0
 # a confirmed apply added them and nothing ever said so (deepthought,
@@ -874,19 +933,25 @@ _fitting_pending() {
 report_pending_suggestions() {
   local n fits own fams
   [ -f "$CATALOG" ] || return 0
-  n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
+  n="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' '{ t = $2; gsub(/[ \t\r]/, "", t); if (t != "" && !(t in s)) { s[t] = 1; c++ } } END { print c + 0 }' || true)"
   [ "${n:-0}" -gt 0 ] || return 0
   fits="$(_fitting_pending | awk -F'\t' '{ out = out (out == "" ? "" : ", ") $1 " (" $2 " GB)" } END { print out }' || true)"
   # Space-separated: macOS's BWK awk rejects a newline inside a -v value.
   fams="$(catalog_families | tr '\n' ' ')"
   own="$(sed -n 's/^# REVIEW: //p' "$CATALOG" | awk -F'|' -v fams="$fams" '
     BEGIN { n = split(fams, f, " "); for (i = 1; i <= n; i++) live[f[i]] = 1 }
-    { t = $2; gsub(/[ \t]/, "", t); if (t == "" || (t in s)) next; s[t] = 1; fam = t; sub(/:.*$/, "", fam); if (fam in live) c++ }
+    { t = $2; gsub(/[ \t\r]/, "", t); if (t == "" || (t in s)) next; s[t] = 1; fam = t; sub(/:.*$/, "", fam); if (fam in live) c++ }
     END { print c + 0 }' || true)"
   printf '\n%s suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.\n' "$n"
-  [ -z "$fits" ] || printf '  Would fit this machine: %s\n' "$fits"
+  if [ -z "$fits" ]; then
+    # Nothing fits: an adopt hint would only add rows never picked here.
+    printf '  None of them fits this machine: %s.\n' "$(_misfit_reasons)"
+    printf '  Nothing to do: they stay in the catalogue as comments.\n'
+    return 0
+  fi
+  printf '  Would fit this machine: %s\n' "$fits"
   printf '  To adopt one: run %s --adopt <tag>, or delete the leading "# REVIEW: " from its rows in %s.\n' "$SCRIPT_NAME" "$CATALOG"
-  [ -z "$fits" ] || printf '  To adopt every one that would fit: run %s --adopt-fitting.\n' "$SCRIPT_NAME"
+  printf '  To adopt every one that would fit: run %s --adopt-fitting.\n' "$SCRIPT_NAME"
   if [ "${own:-0}" -gt 0 ]; then
     printf '  %s of them are from families already in your catalogue: %s --refresh-catalog-apply --accept-new adopts those.\n' "$own" "$SCRIPT_NAME"
   fi

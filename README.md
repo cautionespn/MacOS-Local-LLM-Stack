@@ -357,7 +357,14 @@ before and after (`daily: qwen3.6:35b-a3b -> qwen4:35b-a3b`), so a change
 is never silent.
 
 "Would fit" applies the same checks as a pick, including the dense-model
-speed cap, so anything listed there could be picked once adopted.
+speed cap, so anything listed there could be picked once adopted. When none
+of them fits, the report says why, and suggests nothing to run:
+
+```
+3 suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
+  None of them fits this machine: 2 need more memory, 1 is dense and over the dense cap.
+  Nothing to do: they stay in the catalogue as comments.
+```
 
 **Accepting new models in one step.** `--refresh-catalog-apply --accept-new`
 adds the new models of the families already in your catalogue as live
@@ -884,6 +891,10 @@ A few choices worth explaining, since they're the ones people tend to want to ch
 ---
 
 ## Changelog
+
+### v3.11.1
+
+- When no waiting suggestion fits this Mac, `--recommend` and `--sync-models` say so and why (needs more memory, over the model budget, dense and over the dense cap, not filled in, or can't be adopted), and no longer suggest `--adopt`, which would only add rows that are never picked.
 
 ### v3.11.0
 

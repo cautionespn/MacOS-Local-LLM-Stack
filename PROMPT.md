@@ -12,7 +12,7 @@
 > private meta repository. The rules they share with this spec are copied
 > in below; the rest are the maintainer's working notes.
 
-# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.0)
+# 10 — Rebuild spec: MacOS-Local-LLM-Stack (`llmstack-macos.sh` v3.11.1)
 
 **Use this prompt to rebuild the repository from an empty folder, or to change it.**
 - Give the whole file to Claude with the instruction: *"Build (or update) the repository described here. Follow it exactly; where it is silent, ask."*
@@ -22,7 +22,7 @@
 | | |
 |---|---|
 | Repository | `cautionespn/MacOS-Local-LLM-Stack` (public, GPL v3) |
-| Current version | 3.11.0 (2026-12-14), tag `3.11.0` |
+| Current version | 3.11.1 (2026-12-14), tag `3.11.1` |
 | Catalogue generation | 3.4.0 |
 | Verified on | deepthought, an M4 Pro with 64 GB (real install, sync, outdated-build check); CI on Ubuntu with simulated hardware; a conditional macOS-runner job |
 
@@ -121,7 +121,7 @@ Install Homebrew, `python@3.11` and a container runtime only as needed. Prefer p
 
 **Mode rules.**
 - **`--help`** is comprehensive: synopsis, every mode and option, components, file layout, ports, startup behaviour *and its limits*, the security note, requirements, post-install steps, exit status and examples.
-- **`--version`** prints `llmstack-macos.sh v3.11.0` and exits 0.
+- **`--version`** prints `llmstack-macos.sh v3.11.1` and exits 0.
 - **`--recommend` and `--status`** are read-only. `--recommend` ends by pointing at `--sync-models`, and notes a catalogue whose generation predates the built-in one.
 - **`--uninstall`** confirms **each artifact separately**:
   - Every prompt defaults to no, and bare Enter skips.
@@ -334,9 +334,25 @@ Roles are listed in the usual order; a role with no pick shows `(none)`, so `(no
   <k> of them are from families already in your catalogue: <script> --refresh-catalog-apply --accept-new adopts those.
 ```
 
+When none of them fits, the lines after the count are replaced by:
+
+```
+<n> suggested model(s) in the catalogue await review (# REVIEW: lines). They are never picked until reviewed.
+  None of them fits this machine: <reasons>.
+  Nothing to do: they stay in the catalogue as comments.
+```
+
 - `<n>` counts distinct tags, not lines (one tag can have a line per role).
 - "Would fit" lists distinct tags, in catalogue order, with a line whose SIZE and MIN_RAM are numeric, whose ARCH is `moe` or `dense` and ROLE is not `REVIEW` (the fields `--adopt` needs), whose SIZE is within the budget and MIN_RAM at most the system RAM, and, when the ARCH is `dense` and the platform has a dense cap, whose SIZE is within that cap. Those are the gates a pick must pass, so a tag listed there could be picked once adopted. Any tag `--adopt` would refuse is left out too (hosted, a build, already live, or with any unfilled line), so "Would fit" and `--adopt-fitting` always name the same tags (independent review, 2026-12-14). Fields are compared case-sensitively, as written in the catalogue. The line is omitted when none fits.
 - The `--adopt-fitting` line is printed only when the "Would fit" line is.
+- **When none fits**, the `--adopt <tag>`, `--adopt-fitting` and `<k>` lines are left out, because following any of them would add rows that are never picked here. Before macOS 3.11.1 and Ubuntu and Windows 1.5.1 the report still offered `--adopt`, and the `--adopt-fitting` that followed found nothing (deepthought, 2026-12-14). `<reasons>` gives each pending tag one reason, the first of these that applies, counted and joined by `, ` in this order:
+  1. `can't be adopted`: hosted, a build, or already live (the refusals of `--adopt` other than unfilled);
+  2. `is not filled in` / `are not filled in`: any of its lines has an unfilled field, as for "Would fit";
+  3. `needs more memory` / `need more memory`: its first line's MIN_RAM is above the system RAM;
+  4. `is over the model budget` / `are over the model budget`: its first line's SIZE is above the budget;
+  5. `is dense and over the dense cap` / `are dense and over the dense cap`: its first line is dense and its SIZE is above the dense cap.
+
+  The singular form follows a count of 1: `None of them fits this machine: 2 need more memory, 1 is dense and over the dense cap.` A tag that passes all five (none can, while "Would fit" is empty) counts as `can't be adopted`. "First line" means in catalogue order.
 - `<k>` counts the distinct pending tags whose family has a live row. That line is printed only when `<k>` is above 0. Before macOS 3.10.0 and Ubuntu and Windows 1.4.0 the report offered `--accept-new` for every suggestion, though by design it never adopts a `--discover` find, so following it changed nothing (deepthought, 2026-12-14).
 - `<script>` is the script's name as invoked (`$SCRIPT_NAME`; on Windows `.\llmstack-windows.ps1`, with `-Adopt <tag>`, `-AdoptFitting` and `-RefreshCatalogApply -AcceptNew`).
 - Nothing is printed when there are no `# REVIEW:` lines. This is the only place these suggestions surface; before it, a confirmed apply added them and nothing said so (deepthought, 2026-11-28, LLM-016).
@@ -686,6 +702,7 @@ The README must cover:
   - **3.9.0:** every field is filled: MIN_RAM by the 72% rule (and the rule reproduces every built-in row), ARCH from the tag token or the tag page's `arch` (`moe` in it) else `dense`, ROLE from the family page's capabilities (daily, plus vision and reasoning; coding only for coder names; an embedding family yields nothing; no page gives daily), NOTES generated; `--accept-new` makes catalogue-family candidates live under its dated header, re-vets and removes pending `# REVIEW:` lines it accepts, keeps `--discover` finds as comments, and keeps a candidate with SIZE `REVIEW` as a comment; a pending tag that can't be accepted keeps its one comment; the alias of a pending tag is not accepted; a family whose page fails gives no live rows; the report counts distinct tags (several role lines for one tag) and leaves out a suggestion whose MIN_RAM exceeds the machine's RAM, and mentions `--accept-new`; `--accept-new` outside a refresh mode is an error. The `test-macos` job also runs one stubbed `--accept-new` refresh under macOS's own `awk`, because BWK awk rejects a newline inside a `-v` value (independent review, 2026-11-28)
   - **3.10.0:** hosted (`cloud`) tags and the new build tokens (`int8`, `iq4_NL`, `qat`, `f16`) give no candidate; a candidate with the model key of a catalogue row (`26b-a4b` beside `26b-a4b-it-qat`) is skipped; `-code` and `-coding` tags get only the coding role; re-vetting comments out generated rows that are hosted, builds, another build of a kept row (hand rows anywhere, generated rows earlier) or the wrong role, leaves rows with edited NOTES alone, and brings a wrongly-roled coding model back as one coding row in the same run; pending `# REVIEW:` lines are re-vetted and dropped likewise; the summary counts rejected rows and dropped lines; apply with nothing to change asks only to mark the catalogue reviewed, stamps the date only on yes, and leaves no proposal; `--adopt` makes the named tags' rows live under its header (repeated and comma-separated), refuses an unknown, live, unfilled, hosted or build tag and then changes nothing for any tag (exit 1), stamps the date on yes and changes nothing on no; the report's "Would fit" applies the dense cap, names `--adopt`, and mentions `--accept-new` only for pending tags of catalogue families, with their count
   - **3.11.0:** `--adopt-fitting` adopts exactly the tags in "Would fit" that `--adopt` would accept (a dense row over the cap, an unfilled, hosted, build or live tag is left alone), under its own header, with one question; with none fitting it says so, changes nothing and exits 0; on no it changes nothing; after a yes both adopt modes print each role's pick before and after, `(unchanged)` for the rest, and the `--sync-models` line only when a pick changed; the report shows the `--adopt-fitting` line only with a "Would fit" line
+  - **3.11.1:** when no pending tag fits, the report says so with the reasons counted in their order and with singular and plural forms (deepthought's three: `2 need more memory, 1 is dense and over the dense cap`; an unfilled tag; a live tag), where a live or build tag with an unfilled line counts as `can't be adopted`, a dense tag over both budget and cap as over the budget, and the first line decides between RAM and budget, and prints neither adopt hint nor the `--accept-new` line; with one tag fitting it still prints them
   - **3.8.0:** `--recommend` and `--sync-models` print the pending-suggestions report with the "Would fit" line limited to the budget, and print nothing when there are no `# REVIEW:` lines
 - **Live tag guard.** Before blackholing the registry, fetch every shipped tag's manifest. A 404 fails the job; anything else warns.
 - **Offline safety.** Blackhole `registry.ollama.ai` and `ollama.com` in `/etc/hosts`. Then `--check-models`, `--refresh-catalog` (with and without `--discover`) and `--refresh-catalog-apply` must each exit 0, write no proposal, and leave the catalogue byte-identical.
@@ -752,6 +769,7 @@ The `--recommend` notes per tier:
 
 | Version | Change |
 |---|---|
+| 3.11.1 | When no pending suggestion fits this machine, the report says so and why, and no longer suggests `--adopt` (deepthought, 2026-12-14) |
 | 3.11.0 | `--adopt-fitting` adopts every pending suggestion that could be picked on this machine in one confirmed step; `--adopt` and `--adopt-fitting` print which picks changed; the pending report mentions `--adopt-fitting` (Chris, 2026-12-14) |
 | 3.10.0 | Refresh drops hosted (`cloud`) tags and more build tags (`int*`, `iq*`, `qat`, `f16`…), skips other builds of a model already present, gives `-code`/`-coding` models only the coding role, and re-vets generated rows and pending suggestions, commenting out the ones the rules now reject; `--adopt <tag>` makes named suggestions live (the way a `--discover` find becomes a pick); the pending report's hint is accurate and its "Would fit" applies the dense cap; an apply with nothing to change only offers to mark the catalogue reviewed (deepthought, 2026-12-14) |
 | 3.9.0 | Suggestions arrive complete (MIN_RAM, ARCH, ROLE and NOTES filled in by the program); `--accept-new` adds new models from the catalogue's own families as live rows in one confirmed apply |
